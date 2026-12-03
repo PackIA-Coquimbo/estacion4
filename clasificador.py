@@ -223,7 +223,7 @@ class GestorBache:
         self.t_ultimo = t
 
     def conteo_actual(self) -> list[int]:
-        """Frutas del lote abierto por caja [1, 2, 3, 4] (para la predicción en vivo)."""
+        """Conteo para la predicción: [marginal, chica, mediana, grande]."""
         return [self.conteo[c] for c in (1, 2, 3, 4)] if self.activo else [0, 0, 0, 0]
 
     def tiempo_muerto_actual(self) -> float:

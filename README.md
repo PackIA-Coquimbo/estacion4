@@ -1,27 +1,30 @@
 # Estación 4 — Decisión, servo e IA de lotes
 
-Recibe lo que informan E1, E2 y E3, decide a qué caja va cada naranja, mueve el servo,
-informa la decisión a E5 y predice con IA cómo vendrá el lote.
+Recibe las lecturas v3 de E1, E2 y E3 desde E5. La laptop ejecuta Python, aplica la
+regla de clasificación y envía a E5 una decisión por mandarina. El Arduino Uno R3
+detecta el paso en dos sensores, acciona dos servos y controla los LEDs.
 
 ```
-E1 (foto) ─┐                               ┌─> Arduino (main.cpp): servo a la caja
-E2 (estado)├─> API de E5 ─> estacion4.py ──┤
-E3 (tamaño)┘   (o archivos)   cola FIFO    ├─> POST /api/v1/ingest/e4 (contrato E4.json de E5)
-                              regla + IA   └─> datos/historial_lotes.csv -> IA
+E1/E2/E3 ──LAN──> E5 <──LAN──> Laptop E4 ──USB serial──> Arduino
+                                  Python                  ├─ Sensor 1 -> desvío 1
+                                  regla + IA              └─ Sensor 2 -> desvío 2 / caja final
 ```
 
 ## Flujo físico
 
-La caja de frutas llega a E1 y desde ahí las frutas salen **en fila, una detrás de
-otra**, por E2, E3 y E4. Por eso:
+Las mandarinas pasan **de una en una y sin adelantarse**. En E4:
 
-- **Cola FIFO:** el orden en que E1 registra las frutas es el orden en que llegan al servo.
-- **Datos sin id:** si E2 o E3 no mandan id, su dato es de la fruta más antigua que aún no
-  lo tiene.
-- **Lote:** cada caja que llega a E1 es un lote (el `--lot` de E1). El lote de E4 cambia
-  cuando llega al servo la **primera fruta** de la caja nueva, no cuando la caja llega a
-  E1. Así las frutas de la caja anterior que aún van en la cinta se cuentan donde
-  corresponde.
+- El sensor 1 corresponde al primer desvío. Las marginales/inmaduras se empujan a la
+  caja 1; las demás pasan al segundo sensor.
+- El sensor 2 corresponde al segundo desvío. Las pequeñas y medianas se empujan a la
+  caja 2; las grandes pasan al final de la cinta, caja 3.
+- Una decisión de rechazo, revisión o falta de datos usa la caja 1 como contingencia y
+  genera una alerta E4 en E5. La parada remota de la cinta con E6 todavía no está
+  integrada.
+- E4 asocia las dos detecciones a la misma fruta por orden FIFO. Si el primer desvío
+  falla físicamente, el segundo sensor puede detectar una secuencia inesperada y E4
+  parpadea todos los LEDs.
+- El lote de E4 cambia cuando llega al primer sensor la primera fruta del lote nuevo.
 - **Tiempo muerto:** el tiempo entre la última fruta de una caja y la primera de la
   siguiente. La IA lo usa para detectar cambios de proveedor.
 
@@ -33,20 +36,30 @@ otra**, por E2, E3 y E4. Por eso:
 | `config.py` | IP de E5, puerto del Arduino, límites de tamaño, cajas y categorías. **Lo ajustable está aquí.** |
 | `normalizar.py` | Traduce los nombres que usa cada estación a uno solo |
 | `clasificador.py` | Cola FIFO por fruta, regla del servo y métricas del lote |
-| `fuentes.py` | Lee a E1/E2/E3 desde E5 o desde archivos, y envía E4 a E5 |
+| `fuentes.py` | Lee frutas v3 de E5, actualiza E2/E3 por `id_fruta` y envía E4 |
 | `arduino.py` | Comunicación serial con el Arduino (y uno simulado para probar) |
-| `main.cpp` | Código del Arduino: servo, barrera infrarroja y botón de lote |
+| `main.cpp` | Firmware del Arduino: dos sensores, dos servos y cuatro LEDs |
 | `simulador.py`, `features.py`, `entrenar.py`, `predecir.py` | La IA que predice el lote |
 | `tests/` | Pruebas: `python -m unittest discover -s tests -v` |
 
 ## Cómo correrlo
 
+Desde PowerShell, en la carpeta `estacion4`:
+
 ```
-pip install -r requirements.txt
+py -m venv .venv
+.\.venv\Scripts\Activate.ps1
+python -m pip install -r requirements.txt
+```
+
+Si Windows bloquea la activación del entorno, ejecuta `.\.venv\Scripts\python.exe`
+en vez de activar el entorno.
+
+```
 python simulador.py        # genera datos/historial_simulado.csv (~3.000 lotes)
 python entrenar.py         # genera modelos/modelo_lotes.joblib (~40 s)
 
-# Línea real: datos desde E5 y Arduino por USB
+# Laptop conectada a la LAN del router/switch y al Arduino por USB
 python estacion4.py --fuente e5 --e5 http://192.168.0.10:8000 --puerto COM3
 
 # Sin Arduino (prueba): la fruta "llega" al servo 3 s después
@@ -55,18 +68,32 @@ python estacion4.py --fuente e5 --e5 http://192.168.0.10:8000 --simular-arduino
 
 `datos/` y `modelos/` no se suben a GitHub: se regeneran con los dos primeros comandos.
 
-## Cómo recibe los datos de E1, E2 y E3
+## Red y responsabilidades
 
-**Modo `e5` (lo acordado en el plan de E5):** cada estación envía a la API de E5 y E4
-consulta cada 0,5 s:
-- `GET /api/v1/lotes` para obtener el lote activo.
-- `GET /api/v1/lotes/{lote}/grupos` para detectar grupos nuevos (E1 informa `frutas_detectadas`).
-- `GET /api/v1/grupos/{grupo}` para obtener el estado (E2) y el tamaño (E3) de cada fruta.
+- Conecta el Arduino a la laptop por USB; el puerto serial se configura con `--puerto`
+  (por ejemplo, `COM3` en Windows).
+- Conecta la laptop, E5 y las demás estaciones al mismo router por cable Ethernet
+  (puertos LAN). E5 debe estar operativo en `http://192.168.0.10:8000`.
+- E1 asigna `id_fruta`; E1, E2 y E3 envían sus lecturas a E5. E4 consulta el lote activo
+  y las frutas por `GET /api/v1/estaciones/estado` y
+  `GET /api/v1/lotes/{id_lote}/frutas?limit=100`, y actualiza cada fruta por su ID.
+- E4 lee las frutas desde `GET /api/v1/lotes/{id_lote}/frutas?limit=100`; la laptop
+  decide, envía las órdenes seriales y registra el resultado en
+  `POST /api/v1/ingest/e4`. Los reintentos conservan el mismo payload.
+- La IA Python no se carga en el Arduino Uno R3: se ejecuta en la laptop. El Arduino
+  recibe órdenes de desvío/paso y transmite `S1`/`S2`.
 
-Cada fruta se identifica por `id_grupo` + `id_fruta`. Al salir hacia el servo se envía un
-mensaje por grupo a `POST /api/v1/ingest/e4`.
+Inicia E4 antes de alimentar la cinta. Al arrancar, E4 incorpora frutas del lote actual
+que todavía no tengan decisión E4 registrada; asegúrate de que la cinta esté vacía si se
+reinicia la aplicación para evitar reclasificar una fruta que ya pasó físicamente. E5
+entrega como máximo las 100 frutas más recientes por consulta; evita iniciar o reiniciar
+con más de 100 frutas pendientes de decisión en un mismo lote, ya que E4 no podría
+recuperar las más antiguas con la API disponible.
 
-**Modo `archivos` (lo que las estaciones producen hoy, sin red):**
+Para verificar conectividad desde Windows, ejecuta `ping 192.168.0.10` y luego
+`curl.exe http://192.168.0.10:8000/api/v1/estaciones/estado`.
+
+**Modo `archivos` (pruebas locales, sin integración por red):**
 - **E1:** manifiestos JSON por fruta en una carpeta (`--e1 ../estacion1/salidas_estacion2`).
 - **E2:** `estacion2_result.json`, que se sobrescribe en cada fruta (`--e2 /dev/shm/estacion2_result.json`).
 - **E3:** todavía no emite nada. Se propone que escriba un JSON igual al de E2:
@@ -75,16 +102,15 @@ mensaje por grupo a `POST /api/v1/ingest/e4`.
 Como E2 y E3 no mandan id, sus datos se asignan en orden a la fruta más antigua que no
 los tenga (cola FIFO).
 
-## Regla del servo
+## Regla de clasificación y cajas
 
-| Estado (E2) | Tamaño (E3) | Caja | Categoría para E5 |
+| Estado (E2) | Tamaño (E3) | Acción física | Categoría para E5 |
 |---|---|---|---|
-| Pasable | cualquiera | 1 | proceso |
-| Buena | Chica | 2 | mercado_nacional |
-| Buena | Mediana | 3 | exportacion |
-| Buena | Grande | 4 | exportacion |
-| Mala | — | 1 (`CAJA_RECHAZO`) | rechazo |
-| Revisión o faltan datos | — | 1 (`CAJA_REVISION`) | revision_manual |
+| Pasable/marginal | cualquiera | Desvío 1 → caja 1 | proceso |
+| Buena | Chica o mediana | Desvío 2 → caja 2 | chica: mercado nacional; mediana: exportación |
+| Buena | Grande | Pasa al final → caja 3 | exportación |
+| Mala | — | Contingencia: desvío 1 → caja 1 | rechazo |
+| Revisión o faltan datos | — | Contingencia: desvío 1 → caja 1 | revision_manual |
 
 Equivalencias aceptadas (`normalizar.py`):
 - **Buena:** `buen_estado` (E2) o `alta` (contrato E5).
@@ -96,25 +122,38 @@ Equivalencias aceptadas (`normalizar.py`):
 
 ## Arduino (`main.cpp`)
 
-| Pin | Uso |
+| Pin | Señal |
 |---|---|
-| 9 | Señal del servo |
-| 2 | Sensor infrarrojo justo antes del servo (LOW = hay fruta) |
-| 3 | Botón de nuevo lote, a GND |
+| D2, D3 | Sensores 1 y 2, activos en LOW |
+| D4, D5, D6, D7 | LEDs verde, amarillo, rojo y azul |
+| D9, D10 | Señales de los servos 1 y 2 |
 
-- **Del PC al Arduino:** `C1`..`C4` para mover el servo.
-- **Del Arduino al PC:** `FRUTA` cuando se corta la barrera, `BOTON` cuando se aprieta el
-  botón y `OK C3` como confirmación.
-- Los ángulos de cada caja están en `ANGULO_CAJA`.
-- En el Arduino IDE hay que renombrar el archivo a `.ino` dentro de una carpeta con el mismo nombre.
+- LEDs de ruta: verde = caja 1, amarillo = caja 2, rojo = caja 3; azul = fruta
+  detectada y caída estimada. El firmware no tiene sensor de confirmación de caída.
+- Un error hace parpadear todos los LEDs. Una decisión E4 de revisión manual o rechazo
+  también produce una alerta en el dashboard de E5.
+- El E18-D80NK se configura como entrada activa LOW con `INPUT_PULLUP`; verificar que
+  la salida de la unidad concreta sea NPN/open-collector antes de cablearla al Uno.
+  Nunca aplicar al pin del Arduino el voltaje de alimentación del sensor; compartir
+  GND y confirmar el diagrama de conexiones del sensor concreto antes de energizar.
+- Los ángulos (90° reposo, 45° desvío) y el tiempo de desvío (400 ms) son provisionales:
+  calibrar cada mecanismo sin fruta y sin forzar el brazo antes de mover la cinta.
+- Alimentar los MG996R con una fuente externa adecuada para la corriente de ambos
+  servos; unir GND de esa fuente con GND del Uno. No alimentar los servos desde el pin
+  5 V del Arduino. Cada LED requiere su resistencia en serie.
+- El botón fue retirado; los lotes se cierran por cambio de `id_lote` o inactividad.
+- Para cargarlo, abre `main.cpp` en Arduino IDE como sketch (renómbralo a `.ino` dentro
+  de una carpeta con el mismo nombre), selecciona Arduino Uno R3 y el puerto USB.
 
 ## La IA (predicción del lote)
 
 - Cada "bache" es un **lote**. Al cerrarse, se guarda una fila en `datos/historial_lotes.csv`
-  con duración, tiempo muerto, frutas por minuto y el % de cada caja.
+  con duración, tiempo muerto, frutas por minuto y los porcentajes de marginal, chica,
+  mediana y grande.
 - La IA es un Random Forest. Mira los 3 lotes anteriores, la pausa y la hora, y en vivo
-  también las frutas ya clasificadas del lote actual. Predice el % de cada caja y la
-  categoría del lote (Bueno, Regular o Deficiente).
+  también las frutas ya clasificadas del lote actual. Predice esos porcentajes y la
+  categoría del lote (Bueno, Regular o Deficiente). Chica y mediana se mantienen
+  separadas en los datos aunque compartan la caja física 2.
 - **Resultados con datos simulados:** 68 % de acierto al iniciar el lote, 77 % con 20 frutas
   vistas y 80 % con 50. La regla "igual al lote anterior" acierta 66 %.
 - `estacion4.py` muestra la predicción cada 10 frutas.
@@ -122,9 +161,11 @@ Equivalencias aceptadas (`normalizar.py`):
 
 ## Pendiente de confirmar con otras estaciones
 
-1. **E1:** que numere las frutas en el orden en que salen en fila (su código ya lo hace:
-   `fruta_001`, `fruta_002`, …). Si manda grupos a E5, `F1` debe ser la primera en salir.
-2. **E2 y E3:** todavía no envían a E5, y E2 usa `buen_estado`/`marginalmente_buena`/`mal_estado`
-   en vez de `alta`/`media`/`baja`. E4 acepta ambos.
-3. **Equipo:** confirmar la tabla de categorías comerciales y qué caja recibe el rechazo.
-4. **E6:** ¿cuántas cajas o salidas físicas hay? Hoy el servo tiene 4 posiciones.
+1. **E1:** confirmar que asigna un `id_fruta` único y que las mandarinas se registran en el
+   mismo orden en que pasan por la cinta.
+2. **E2 y E3:** confirmar que envían a E5 con el contrato v3 vigente e incluyen el mismo
+   `id_lote`/`id_fruta` que asignó E1.
+3. **Equipo:** confirmar que mediana sigue informándose a E5 como `exportacion`, aunque
+   comparte la caja física 2 con chica.
+4. **E6:** integrar una orden de parada segura cuando E4 informe revisión o error. La
+   alternativa de hoy es enviar la fruta a caja 1 y generar alerta en E5.

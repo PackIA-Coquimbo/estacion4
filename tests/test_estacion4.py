@@ -54,10 +54,11 @@ class TestRegla(unittest.TestCase):
         self.assertEqual(decidir(paquete("Buena", "Grande")).categoria_final, "exportacion")
         self.assertEqual(decidir(paquete("Buena", "Chica")).categoria_final, "mercado_nacional")
         self.assertEqual(decidir(paquete("Buena", "Mediana")).categoria_final, "exportacion")
-        self.assertEqual(decidir(paquete("Mala", "Grande")).categoria_final, "rechazo")
+        rechazo = decidir(paquete("Mala", "Grande"))
+        self.assertEqual((rechazo.categoria_final, rechazo.caja), ("rechazo", 1))
         d = decidir(paquete("Buena", None))
-        self.assertEqual((d.categoria_final, d.motivo, d.requiere_revision_manual),
-                         ("revision_manual", "incompleto", True))
+        self.assertEqual((d.categoria_final, d.caja, d.motivo, d.requiere_revision_manual),
+                         ("revision_manual", 1, "incompleto", True))
         self.assertTrue(decidir(paquete("Buena", "Grande", conf=0.5)).requiere_revision_manual)
 
 
@@ -124,7 +125,7 @@ class TestFuenteArchivos(unittest.TestCase):
             self.assertEqual((p1.id_lote, p1.id_grupo, p1.estado, p1.tamano), ("LOTE-X", "fruta_001", "Buena", "Grande"))
             self.assertAlmostEqual(p1.confianza, 0.91)
             self.assertFalse(p2.foto_valida)
-            self.assertEqual(decidir(p1).caja, 4)
+            self.assertEqual(decidir(p1).caja, 3)
 
     def test_reporte_e4_cumple_contrato(self):
         reporte = ReporteE4(None)

@@ -39,7 +39,8 @@ def _features(prev: pd.DataFrame, tiempo_muerto_s: float, hora: float, primeras=
     f["tiempo_muerto_actual_min"] = min(tiempo_muerto_s, MAX_MUERTO_S) / 60
     f["hora_actual"] = hora
 
-    # Frutas ya vistas del bache actual (orden: pasable, chica, mediana, grande)
+    # Frutas ya vistas del bache actual (marginal, chica, mediana, grande);
+    # chica y mediana pueden compartir caja física sin perder su métrica.
     n = 0 if primeras is None else int(np.sum(primeras))
     f["n_primeras"] = n
     for c, x in zip(OBJ_PCT, primeras if n else [0] * 4):

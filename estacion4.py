@@ -95,19 +95,32 @@ def main():
         log(f"Arduino en {a.puerto}")
     ia = PrediccionLote()
     pendientes_sensor2 = deque()
+    error_mostrado = None
 
-    def registrar_salida(d, momento: float):
+    def mostrar_error_e5():
+        nonlocal error_mostrado
+        if cliente.ultimo_error == error_mostrado:
+            return
+        error_mostrado = cliente.ultimo_error
+        if error_mostrado:
+            log(error_mostrado)
+            arduino.accion("ERR")
+
+    def contabilizar_decision(d, momento: float):
         gestor.registrar(d, momento)
+        ia.tal_vez_predecir(gestor)
+
+    def reportar_salida(d):
         p = d.paquete
         log(f"{p.id_fruta}: {p.estado} {p.tamano} -> Caja {d.caja} "
             f"({config.CAJAS[d.caja]}) = {d.categoria_final} [{d.motivo}]")
         for msg in reporte.agregar(d):
             log(msg)
-        ia.tal_vez_predecir(gestor)
+        if not a.sin_envio:
+            mostrar_error_e5()
 
     ultima_consulta = 0.0
     inicio = time.time()
-    error_mostrado = None
     try:
         while not a.duracion or time.time() - inicio < a.duracion:
             t = time.time()
@@ -115,14 +128,11 @@ def main():
                 ultima_consulta = t
                 for ev in fuente.leer(cola):
                     log(ev)
-                if a.fuente == "e5" and cliente.ultimo_error != error_mostrado:
-                    error_mostrado = cliente.ultimo_error
-                    if error_mostrado:
-                        log(error_mostrado)
+                if a.fuente == "e5":
+                    mostrar_error_e5()
 
             for ev in arduino.eventos():
                 if ev == "S1":
-                    fuente.refrescar(cola)          # última oportunidad de completar datos
                     t = time.time()
                     perdidos = len(cola.perdidos)
                     d = cola.disparo_sensor(t)
@@ -132,10 +142,11 @@ def main():
                         arduino.accion("ERR")
                         log("sensor 1 sin fruta en la cola; revisar sincronización de E1-E4")
                         continue
+                    contabilizar_decision(d, t)
                     if d.caja == 1:
                         orden = "D1E" if d.requiere_revision_manual or d.motivo != "ok" else "D1G"
                         arduino.accion(orden)
-                        registrar_salida(d, t)
+                        reportar_salida(d)
                     else:
                         arduino.accion("P1-")
                         pendientes_sensor2.append(d)
@@ -152,7 +163,7 @@ def main():
                     else:
                         orden = "P2E" if d.requiere_revision_manual else "P2R"
                     arduino.accion(orden)
-                    registrar_salida(d, t)
+                    reportar_salida(d)
                 else:
                     log(f"Arduino: {ev}")
 
@@ -161,6 +172,8 @@ def main():
                 log(f"lote cerrado por inactividad: {fila}")
             for msg in reporte.revisar(t):
                 log(msg)
+            if not a.sin_envio:
+                mostrar_error_e5()
             time.sleep(0.01)
     except KeyboardInterrupt:
         pass

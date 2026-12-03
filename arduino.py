@@ -1,16 +1,10 @@
-"""
-Comunicación con el Arduino de la Estación 4 (main.cpp), por USB serial a 9600 baudios.
-
-PC -> Arduino:  "C1".."C4"  mover el servo a la caja
-                "P"         ping
-Arduino -> PC:  "LISTO"     arrancó
-                "FRUTA"     una fruta cortó la barrera infrarroja frente al servo
-                "BOTON"     el operario apretó el botón de lote
-                "OK C3"     confirmó el movimiento
-"""
+"""Comunicacion serial con los dos desviadores de la Estacion 4."""
 from __future__ import annotations
 
 import time
+
+
+_ORDENES = {"D1G", "D1E", "D2Y", "D2E", "P1-", "P2R", "P2E", "ERR"}
 
 
 class Arduino:
@@ -25,33 +19,47 @@ class Arduino:
         *lineas, self._buffer = self._buffer.split("\n")
         return [l.strip() for l in lineas if l.strip()]
 
-    def mover(self, caja: int):
-        self.s.write(f"C{caja}\n".encode("ascii"))
+    def accion(self, orden: str):
+        if orden not in _ORDENES:
+            raise ValueError(f"Orden serial no admitida: {orden}")
+        self.s.write(f"{orden}\n".encode("ascii"))
 
     def cerrar(self):
         self.s.close()
 
 
 class ArduinoSimulado:
-    """Para probar sin hardware: cada fruta 'llega' al servo `retardo_s` después de aparecer en la cola."""
+    """Simula el paso secuencial por los dos sensores y registra las acciones."""
 
     def __init__(self, cola, retardo_s: float = 3.0):
         self.cola = cola
         self.retardo_s = retardo_s
-        self.movimientos: list[int] = []
+        self.movimientos: list[str] = []
         self._avisados: set[int] = set()
+        self._sensor2_pendiente = False
+        self._momento_sensor2 = 0.0
 
     def eventos(self) -> list[str]:
         ahora = time.time()
+        if self._sensor2_pendiente:
+            if ahora >= self._momento_sensor2:
+                self._sensor2_pendiente = False
+                return ["S2"]
+            return []
         if self.cola.cola:
-            p = self.cola.cola[0]
-            if p.n not in self._avisados and ahora - p.t_entrada >= self.retardo_s:
-                self._avisados.add(p.n)
-                return ["FRUTA"]
+            paquete = self.cola.cola[0]
+            if paquete.n not in self._avisados and ahora - paquete.t_entrada >= self.retardo_s:
+                self._avisados.add(paquete.n)
+                return ["S1"]
         return []
 
-    def mover(self, caja: int):
-        self.movimientos.append(caja)
+    def accion(self, orden: str):
+        if orden not in _ORDENES:
+            raise ValueError(f"Orden serial no admitida: {orden}")
+        self.movimientos.append(orden)
+        if orden == "P1-":
+            self._sensor2_pendiente = True
+            self._momento_sensor2 = time.time() + self.retardo_s
 
     def cerrar(self):
         pass

@@ -1,5 +1,6 @@
 """
-Configuración de la Estación 4 (decisión y servo). Todo lo ajustable está aquí.
+Parámetros de operación y clasificación de la Estación 4.
+Los pines y los ajustes provisionales de movimiento están en main.cpp.
 """
 
 # ---------------------------------------------------------------------------
