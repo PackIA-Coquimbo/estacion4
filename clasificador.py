@@ -59,23 +59,25 @@ class Decision:
 def decidir(p: PaqueteFruta) -> Decision:
     """
     Regla del servo:
-      Pasable -> Caja 1 (sin importar tamaño)
-      Buena   -> Chica: Caja 2 | Mediana: Caja 3 | Grande: Caja 4
+      Pasable -> Caja 1 (desvío 1)
+      Buena   -> Chica/Mediana: Caja 2 (desvío 2) | Grande: Caja 3 (salida final)
       Mala    -> CAJA_RECHAZO, categoría "rechazo"
       Revisión o faltan datos -> CAJA_REVISION, categoría "revision_manual"
+      La primera caja es la contingencia hasta integrar una parada de cinta con E6.
     """
     conf = p.confianza if p.confianza is not None else 0.0
     if p.estado == "Mala":
         return Decision(p, config.CAJA_RECHAZO, "rechazo", conf, conf < config.CONFIANZA_MINIMA, "mala")
     if p.estado == "Pasable":
         caja = 1
+        categoria = "proceso"
     elif p.estado == "Buena" and p.tamano in ("Chica", "Mediana", "Grande"):
-        caja = {"Chica": 2, "Mediana": 3, "Grande": 4}[p.tamano]
+        caja = 3 if p.tamano == "Grande" else 2
+        categoria = config.CATEGORIA_POR_TAMANO[p.tamano]
     else:
         motivo = "revision" if p.estado == "Revision" else "incompleto"
         return Decision(p, config.CAJA_REVISION, "revision_manual", conf, True, motivo)
-    return Decision(p, caja, config.CATEGORIA_POR_CAJA[caja], conf,
-                    conf < config.CONFIANZA_MINIMA, "ok")
+    return Decision(p, caja, categoria, conf, conf < config.CONFIANZA_MINIMA, "ok")
 
 
 # ---------------------------------------------------------------------------
@@ -206,7 +208,16 @@ class GestorBache:
             self.iniciar(t, d.paquete.id_lote)          # cambió el lote en la línea
         elif not self.activo:
             self.iniciar(t)
-        self.conteo[d.caja] += 1
+        if d.caja == 1:
+            self.conteo[1] += 1
+        elif d.paquete.tamano == "Chica":
+            self.conteo[2] += 1
+        elif d.paquete.tamano == "Mediana":
+            self.conteo[3] += 1
+        elif d.paquete.tamano == "Grande":
+            self.conteo[4] += 1
+        else:
+            self.conteo[1] += 1
         self.n_rechazo += d.motivo == "mala"
         self.n_revision += d.motivo in ("incompleto", "revision")
         self.t_ultimo = t

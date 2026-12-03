@@ -1,16 +1,4 @@
-"""
-De dónde saca la Estación 4 los datos de E1, E2 y E3.
-
-FuenteE5       (la arquitectura acordada): todas las estaciones envían a la API de E5
-               y E4 la consulta. Datos con id_grupo/id_fruta -> se rellena por id.
-FuenteArchivos (lo que las estaciones producen HOY, sin red):
-               E1: manifiestos JSON por fruta en una carpeta (estacion1/src/client_e2.py)
-               E2: estacion2_result.json, se sobrescribe por fruta (estacion2/src/station_listener.py)
-               E3: todavía no emite nada; se propone un JSON igual al de E2 (ver README)
-               Sin id en E2/E3 -> se rellena en orden (FIFO).
-
-ClienteE5 también envía las decisiones de E4 a POST /api/v1/ingest/e4 (contrato E4.json).
-"""
+"""Fuentes de datos E1/E2/E3 y envío de decisiones de E4 a Estación 5."""
 from __future__ import annotations
 
 import json
@@ -40,9 +28,8 @@ def _orden_natural(s: str):
 # HTTP con E5 (solo librería estándar)
 # ---------------------------------------------------------------------------
 class ClienteE5:
-    def __init__(self, url=config.URL_E5, api_key=config.API_KEY_E5, timeout=config.TIMEOUT_HTTP_S):
+    def __init__(self, url=config.URL_E5, timeout=config.TIMEOUT_HTTP_S):
         self.url = url.rstrip("/")
-        self.api_key = api_key
         self.timeout = timeout
         self.ultimo_error: str | None = None
 
@@ -52,8 +39,6 @@ class ClienteE5:
         req.add_header("Accept", "application/json")
         if datos is not None:
             req.add_header("Content-Type", "application/json")
-        if self.api_key:
-            req.add_header("X-API-Key", self.api_key)
         try:
             with urllib.request.urlopen(req, timeout=self.timeout) as r:
                 texto = r.read().decode("utf-8")
@@ -78,71 +63,81 @@ class FuenteE5:
     def __init__(self, cliente: ClienteE5):
         self.cliente = cliente
         self.lote: str | None = None
-        self.grupos_vistos: set[str] = set()
-        self.esperadas: dict[str, int] = {}     # id_grupo -> cuántas frutas tiene
-        self._arranco = False
+        self.frutas_vistas: set[tuple[str, str]] = set()
 
     def leer(self, cola: ColaFIFO) -> list[str]:
         eventos = []
-        lotes = self.cliente.get("/api/v1/lotes")
-        if not lotes:
+        estado = self.cliente.get("/api/v1/estaciones/estado")
+        lote = estado.get("id_lote") if isinstance(estado, dict) else None
+        if not lote:
             return eventos
-        lote = lotes[0]["id_lote"]                       # E5 los ordena del más nuevo al más viejo
         if lote != self.lote:
             self.lote = lote
             eventos.append(f"lote activo en E5: {lote}")
 
-        grupos = self.cliente.get(f"/api/v1/lotes/{quote(lote)}/grupos?limit=100") or []
-        if not self._arranco:
-            # Lo que ya estaba en E5 al encender E4 no está en la cinta: no se procesa
-            self._arranco = True
-            self.grupos_vistos.update(g["id_grupo"] for g in grupos)
-            if grupos:
-                eventos.append(f"se ignoran {len(grupos)} grupos que ya estaban en E5 al arrancar")
-            return eventos
-        nuevos = sorted((g for g in grupos if g["id_grupo"] not in self.grupos_vistos),
-                        key=lambda g: (g.get("ingreso") or "", _orden_natural(g["id_grupo"])))
-        for g in nuevos:
-            ids = self._ids_frutas(g)
-            if not ids:
-                continue                                  # aún no se sabe cuántas frutas trae
-            self.grupos_vistos.add(g["id_grupo"])
-            self.esperadas[g["id_grupo"]] = len(ids)
-            for id_fruta in ids:
-                cola.nueva_fruta(None, lote, g["id_grupo"], id_fruta, g.get("validez_imagen") is not False)
-            eventos.append(f"grupo nuevo {g['id_grupo']} con {len(ids)} frutas")
-
-        pendientes = {p.id_grupo for p in cola if p.id_grupo and (p.estado is None or p.tamano is None)}
-        for id_grupo in sorted(pendientes, key=_orden_natural):
-            self._rellenar_grupo(cola, id_grupo)
+        lotes_pendientes = {p.id_lote for p in cola if p.id_lote}
+        lotes_pendientes.add(lote)
+        for id_lote in sorted(lotes_pendientes):
+            frutas = self._frutas_lote(id_lote)
+            if frutas is None:
+                continue
+            nuevos = self._actualizar_frutas(cola, id_lote, frutas, agregar_nuevas=(id_lote == lote))
+            if nuevos:
+                eventos.append(f"E5: {nuevos} fruta(s) nueva(s) en {id_lote}")
         return eventos
 
     def refrescar(self, cola: ColaFIFO):
-        """Justo antes de decidir: si a la primera fruta le faltan datos, se pregunta una vez más a E5."""
-        if cola.cola:
-            p = cola.cola[0]
-            if p.id_grupo and (p.estado is None or p.tamano is None):
-                self._rellenar_grupo(cola, p.id_grupo)
+        """Actualiza los datos de las frutas en tránsito justo antes de decidir."""
+        for id_lote in sorted({p.id_lote for p in cola if p.id_lote}):
+            frutas = self._frutas_lote(id_lote)
+            if frutas is not None:
+                self._actualizar_frutas(cola, id_lote, frutas, agregar_nuevas=False)
 
-    def _ids_frutas(self, g) -> list[str]:
-        # Por defecto E1 numera F1..Fn (docs/formato_datos/README.md de E5)
-        if g.get("frutas_detectadas"):
-            return [f"F{k}" for k in range(1, int(g["frutas_detectadas"]) + 1)]
-        det = self.cliente.get(f"/api/v1/grupos/{quote(g['id_grupo'])}")
-        if det and det.get("frutas"):
-            return sorted((f["id_fruta"] for f in det["frutas"]), key=_orden_natural)
-        return []
+    def _frutas_lote(self, id_lote: str) -> list[dict] | None:
+        respuesta = self.cliente.get(
+            f"/api/v1/lotes/{quote(id_lote, safe='')}/frutas?limit=100"
+        )
+        if not isinstance(respuesta, dict) or not isinstance(respuesta.get("frutas"), list):
+            return None
+        return respuesta["frutas"]
 
-    def _rellenar_grupo(self, cola: ColaFIFO, id_grupo: str):
-        det = self.cliente.get(f"/api/v1/grupos/{quote(id_grupo)}")
-        for f in (det or {}).get("frutas", []):
-            cola.rellenar_por_id(
-                id_grupo, f["id_fruta"],
-                estado=normalizar.estado(f.get("calidad_visual")),
-                confianza=normalizar.confianza(f.get("confianza_visual")),
-                tamano=normalizar.tamano(f.get("tamano"), f.get("diametro_mm")),
-                diametro_mm=f.get("diametro_mm"),
+    def _actualizar_frutas(self, cola: ColaFIFO, id_lote: str, frutas: list[dict],
+                           agregar_nuevas: bool) -> int:
+        nuevos = 0
+        frutas_ordenadas = sorted(
+            frutas,
+            key=lambda f: (str(f.get("ingreso") or ""), _orden_natural(f.get("id_fruta", ""))),
+        )
+        for fruta in frutas_ordenadas:
+            id_fruta = fruta.get("id_fruta")
+            if not id_fruta:
+                continue
+            clave = (id_lote, id_fruta)
+            paquete = next(
+                (p for p in cola if p.id_lote == id_lote and p.id_fruta == id_fruta),
+                None,
             )
+            if paquete is None and clave not in self.frutas_vistas:
+                if agregar_nuevas and fruta.get("categoria_final") is None:
+                    paquete = cola.nueva_fruta(
+                        None, id_lote=id_lote, id_fruta=id_fruta,
+                        foto_valida=True,
+                    )
+                    nuevos += 1
+                self.frutas_vistas.add(clave)
+            if paquete is not None:
+                estado = normalizar.estado(fruta.get("calidad_visual"))
+                confianza = normalizar.confianza(fruta.get("confianza_visual"))
+                tamano = normalizar.tamano(fruta.get("tamano"), fruta.get("diametro_mm"))
+                if estado is not None:
+                    paquete.estado = estado
+                if confianza is not None:
+                    paquete.confianza = confianza
+                if tamano is not None:
+                    paquete.tamano = tamano
+                if fruta.get("diametro_mm") is not None:
+                    paquete.diametro_mm = fruta["diametro_mm"]
+        return nuevos
 
 
 # ---------------------------------------------------------------------------
@@ -163,7 +158,6 @@ class FuenteArchivos:
         self.archivo_e3 = Path(archivo_e3) if archivo_e3 else None
         self.vistos: set[Path] = set()
         self.ts_e2 = self.ts_e3 = None
-        self.esperadas: dict[str, int] = {}
         # Lo que ya estaba antes de partir no se procesa
         for c in self.carpetas_e1:
             self.vistos.update(c.rglob("*.json") if c.exists() else [])
@@ -190,9 +184,8 @@ class FuenteArchivos:
                 manifiestos.append(m)
         for m in sorted(manifiestos, key=lambda m: m.get("timestamp", "")):
             aceptada = m.get("estado_captura") == "aceptada"
-            # E1 no arma grupos: cada fruta es su propio grupo de 1
+            # En modo archivos, la fruta también es su unidad de identidad.
             cola.nueva_fruta(None, m.get("id_lote"), m["id_fruta"], "F1", aceptada)
-            self.esperadas[m["id_fruta"]] = 1
             eventos.append(f"E1: fruta {m['id_fruta']} ({m.get('estado_captura')})")
 
         r2 = _leer_json(self.archivo_e2) if self.archivo_e2 else None
@@ -216,49 +209,45 @@ class FuenteArchivos:
 
 
 # ---------------------------------------------------------------------------
-# Envío de decisiones a E5 (un mensaje por grupo, contrato E4.json)
+# Envío de decisiones a E5 (contrato v3: un mensaje por fruta)
 # ---------------------------------------------------------------------------
 class ReporteE4:
-    def __init__(self, cliente: ClienteE5 | None, esperadas: dict[str, int], espera_max_s: float = 15.0):
+    def __init__(self, cliente: ClienteE5 | None):
         self.cliente = cliente
-        self.esperadas = esperadas
-        self.espera_max_s = espera_max_s
-        self.grupos: dict[tuple, dict] = {}       # (id_lote, id_grupo) -> {"t": ..., "frutas": [...]}
-        self.pendientes: list[tuple[dict, int]] = []   # mensajes que fallaron (mensaje, intentos)
+        self.pendientes: list[tuple[dict, int, float]] = []
         self.enviados = 0
 
-    def agregar(self, d: Decision, t: float | None = None) -> list[str]:
+    def agregar(self, d: Decision) -> list[str]:
         p = d.paquete
-        if not p.id_grupo:
-            return []
-        clave = (p.id_lote or "SIN-LOTE", p.id_grupo)
-        g = self.grupos.setdefault(clave, {"t": time.time() if t is None else t, "frutas": []})
-        g["frutas"].append({
-            "id_fruta": p.id_fruta or f"F{len(g['frutas']) + 1}",
-            "categoria_final": d.categoria_final,
-            "probabilidad": round(min(max(d.probabilidad, 0.0), 1.0), 3),
-            "requiere_revision_manual": bool(d.requiere_revision_manual),
-        })
-        if len(g["frutas"]) >= self.esperadas.get(p.id_grupo, 1):
-            return self._enviar(clave)
-        return []
+        if not p.id_lote or not p.id_fruta:
+            return [f"no se envió E4 a E5: falta id_lote o id_fruta ({p.id_lote}/{p.id_fruta})"]
+        msg = {
+            "id_lote": p.id_lote,
+            "id_fruta": p.id_fruta,
+            "estacion": "E4",
+            "timestamp": ahora_iso(),
+            "datos": {
+                "categoria_final": d.categoria_final,
+                "probabilidad": round(min(max(d.probabilidad, 0.0), 1.0), 3),
+                "requiere_revision_manual": bool(d.requiere_revision_manual),
+            },
+        }
+        return self._post(msg, 0)
 
     def revisar(self, t: float | None = None) -> list[str]:
-        """Envía grupos incompletos que esperaron demasiado y reintenta los fallidos."""
+        """Reintenta los mensajes fallidos sin cambiar su timestamp ni su contenido."""
         t = time.time() if t is None else t
         log = []
-        for clave in [c for c, g in self.grupos.items() if t - g["t"] > self.espera_max_s]:
-            log += self._enviar(clave)
-        reintentar, self.pendientes = self.pendientes, []
+        pendientes, self.pendientes = self.pendientes, []
+        reintentar = []
+        for msg, intentos, proximo_intento in pendientes:
+            if t >= proximo_intento:
+                reintentar.append((msg, intentos))
+            else:
+                self.pendientes.append((msg, intentos, proximo_intento))
         for msg, intentos in reintentar:
             log += self._post(msg, intentos)
         return log
-
-    def _enviar(self, clave) -> list[str]:
-        g = self.grupos.pop(clave)
-        msg = {"id_lote": clave[0], "id_grupo": clave[1], "estacion": "E4",
-               "timestamp": ahora_iso(), "frutas": g["frutas"]}
-        return self._post(msg, 0)
 
     def _post(self, msg, intentos) -> list[str]:
         if self.cliente is None:
@@ -266,20 +255,12 @@ class ReporteE4:
         status = self.cliente.post("/api/v1/ingest/e4", msg)
         if status in (200, 201):
             self.enviados += 1
-            return [f"E5 recibió E4 de {msg['id_grupo']} ({len(msg['frutas'])} frutas)"]
+            return [f"E5 recibió E4 de {msg['id_fruta']}"]
         if status == 422:
-            return [f"E5 rechazó E4 de {msg['id_grupo']}: {self.cliente.ultimo_error}"]
-        if intentos + 1 < 5:
-            self.pendientes.append((msg, intentos + 1))
-        return [f"no se pudo enviar E4 de {msg['id_grupo']} (intento {intentos + 1}/5): {self.cliente.ultimo_error}"]
-
-# Bloque para enviar la predicción de la IA
-payload_prediccion = {
-    "id_lote": gestor.id_lote,
-    "estacion": "E4",
-    "timestamp": ahora_iso(),
-    "frutas_vistas": sum(vistas),
-    "categoria_predicha": r["categoria"],        
-    "probabilidades": r["probabilidades"],       
-    "pct_esperado": r["pct"],                    # {'pct_pasable', 'pct_chica', 'pct_mediana', 'pct_grande'}
-}
+            return [f"E5 rechazó E4 de {msg['id_fruta']}: {self.cliente.ultimo_error}"]
+        if status == 409:
+            return [f"conflicto al enviar E4 de {msg['id_fruta']}: {self.cliente.ultimo_error}"]
+        proximo_intento = time.time() + min(0.5 * (2 ** intentos), 8.0)
+        self.pendientes.append((msg, intentos + 1, proximo_intento))
+        return [f"no se pudo enviar E4 de {msg['id_fruta']} "
+                f"(intento {intentos + 1}; se reintentará): {self.cliente.ultimo_error}"]

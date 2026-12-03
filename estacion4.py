@@ -18,6 +18,7 @@ from __future__ import annotations
 import argparse
 import os
 import time
+from collections import deque
 from datetime import datetime
 
 import config
@@ -82,7 +83,7 @@ def main():
     else:
         fuente = FuenteArchivos(a.e1, a.e2, a.e3)
         log(f"Leyendo archivos: E1={a.e1} E2={a.e2} E3={a.e3}")
-    reporte = ReporteE4(None if a.sin_envio else cliente, fuente.esperadas)
+    reporte = ReporteE4(None if a.sin_envio else cliente)
 
     if a.simular_arduino:
         from arduino import ArduinoSimulado
@@ -93,6 +94,16 @@ def main():
         arduino = Arduino(a.puerto, config.BAUDIOS)
         log(f"Arduino en {a.puerto}")
     ia = PrediccionLote()
+    pendientes_sensor2 = deque()
+
+    def registrar_salida(d, momento: float):
+        gestor.registrar(d, momento)
+        p = d.paquete
+        log(f"{p.id_fruta}: {p.estado} {p.tamano} -> Caja {d.caja} "
+            f"({config.CAJAS[d.caja]}) = {d.categoria_final} [{d.motivo}]")
+        for msg in reporte.agregar(d):
+            log(msg)
+        ia.tal_vez_predecir(gestor)
 
     ultima_consulta = 0.0
     inicio = time.time()
@@ -110,27 +121,38 @@ def main():
                         log(error_mostrado)
 
             for ev in arduino.eventos():
-                if ev == "FRUTA":
+                if ev == "S1":
                     fuente.refrescar(cola)          # última oportunidad de completar datos
                     t = time.time()
                     perdidos = len(cola.perdidos)
                     d = cola.disparo_sensor(t)
                     for p in cola.perdidos[perdidos:]:
-                        log(f"fruta perdida: {p.id_grupo}/{p.id_fruta} (nunca llegó al servo)")
+                        log(f"fruta perdida: {p.id_fruta or p.id_grupo} (nunca llegó al servo)")
                     if d is None:
-                        log("barrera cortada pero no hay frutas en la cola (falso positivo)")
+                        arduino.accion("ERR")
+                        log("sensor 1 sin fruta en la cola; revisar sincronización de E1-E4")
                         continue
-                    arduino.mover(d.caja)
-                    gestor.registrar(d, t)
-                    p = d.paquete
-                    log(f"{p.id_grupo}/{p.id_fruta}: {p.estado} {p.tamano} -> Caja {d.caja} "
-                        f"({config.CAJAS[d.caja]}) = {d.categoria_final} [{d.motivo}]")
-                    for msg in reporte.agregar(d, t):
-                        log(msg)
-                    ia.tal_vez_predecir(gestor)
-                elif ev == "BOTON":
-                    fila = gestor.boton(t)
-                    log(f"lote cerrado: {fila}" if fila else f"lote iniciado: {gestor.id_lote}")
+                    if d.caja == 1:
+                        orden = "D1E" if d.requiere_revision_manual or d.motivo != "ok" else "D1G"
+                        arduino.accion(orden)
+                        registrar_salida(d, t)
+                    else:
+                        arduino.accion("P1-")
+                        pendientes_sensor2.append(d)
+                        log(f"{d.paquete.id_fruta}: pasa el primer desvío; continúa al sensor 2")
+                elif ev == "S2":
+                    if not pendientes_sensor2:
+                        arduino.accion("ERR")
+                        log("sensor 2 sin fruta pendiente; revisar sincronización o desvío 1")
+                        continue
+                    d = pendientes_sensor2.popleft()
+                    t = time.time()
+                    if d.caja == 2:
+                        orden = "D2E" if d.requiere_revision_manual else "D2Y"
+                    else:
+                        orden = "P2E" if d.requiere_revision_manual else "P2R"
+                    arduino.accion(orden)
+                    registrar_salida(d, t)
                 else:
                     log(f"Arduino: {ev}")
 

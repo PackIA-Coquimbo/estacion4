@@ -8,10 +8,9 @@ Configuración de la Estación 4 (decisión y servo). Todo lo ajustable está aq
 URL_E5 = "http://192.168.0.10:8000"     # API de E5 en la Raspberry Pi 5
 CONSULTA_E5_CADA_S = 0.5                # cada cuánto se piden datos nuevos a E5
 TIMEOUT_HTTP_S = 2.0
-API_KEY_E5 = None                       # si el equipo activa X-API-Key, ponerla aquí
 
 # ---------------------------------------------------------------------------
-# Arduino (servo + barrera infrarroja + botón de lote)
+# Arduino (dos desvíos, dos sensores y LEDs)
 # ---------------------------------------------------------------------------
 PUERTO_ARDUINO = "COM3"                 # en Linux/Raspberry: "/dev/ttyACM0"
 BAUDIOS = 9600
@@ -33,19 +32,20 @@ def tamano_por_diametro(diametro_mm: float) -> str:
 
 
 # ---------------------------------------------------------------------------
-# Cajas y regla del servo
+# Tres salidas físicas: primera calidad marginal/contingencia, segunda chica-mediana,
+# tercera grande. Mala y revisión usan la primera como contingencia mientras E6
+# no tenga una señal de parada integrada.
 # ---------------------------------------------------------------------------
-CAJAS = {1: "Pasable", 2: "Buena-Chica", 3: "Buena-Mediana", 4: "Buena-Grande"}
-CAJA_RECHAZO = 1        # fruta en mal estado (no debería llegar, pero E2 puede marcarla)
-CAJA_REVISION = 1       # faltan datos o E2 pidió revisión
+CAJAS = {1: "Marginal/Inmadura", 2: "Pequeña/Mediana", 3: "Grande"}
+CAJA_RECHAZO = 1
+CAJA_REVISION = 1
 CONFIANZA_MINIMA = 0.70  # igual que E5: bajo esto se marca requiere_revision_manual
 
-# Categoría comercial que se informa a E5 (contrato E4.json). Propuesta: confirmar con el equipo.
-CATEGORIA_POR_CAJA = {
-    1: "proceso",
-    2: "mercado_nacional",
-    3: "exportacion",
-    4: "exportacion",
+# La caja 2 agrupa dos tamaños, pero E5 conserva su categoría comercial diferenciada.
+CATEGORIA_POR_TAMANO = {
+    "Chica": "mercado_nacional",
+    "Mediana": "exportacion",
+    "Grande": "exportacion",
 }
 
 # ---------------------------------------------------------------------------
@@ -57,7 +57,7 @@ INACTIVIDAD_CIERRE_S = 300      # cierre automático del lote tras 5 min sin fru
 
 # ---------------------------------------------------------------------------
 # Etiqueta de calidad del lote (lo que la IA aprende a predecir)
-# Los % son sobre el TOTAL de frutas del lote, por caja (los 4 suman 100).
+# Los % son sobre el total: marginal/revisión, chica, mediana y grande.
 # ---------------------------------------------------------------------------
 def etiquetar_bache(pct_pasable: float, pct_mediana: float, pct_grande: float) -> str:
     if pct_pasable >= 40:

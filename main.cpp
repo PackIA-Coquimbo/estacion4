@@ -1,114 +1,219 @@
-#include <Arduino.h>   // necesario si se compila como .cpp (en el Arduino IDE renombrar a .ino)
+#include <Arduino.h>
 #include <Servo.h>
+#include <string.h>
 
-// =====================================================================
-// Estación 4 - Arduino: servo de las cajas + barrera infrarroja + botón de lote
+// E4: dos sensores secuenciales, dos servos y cuatro indicadores LED.
+// E1/E2/E3 y la decision se ejecutan en la laptop; aqui solo se detecta y desvía.
 //
-// Habla con estacion4.py por USB serial (9600 baudios), una orden por línea:
-//   PC -> Arduino:  "C1".."C4"  mover el servo a la caja 1..4
-//                   "P"         ping (responde "PONG")
-//   Arduino -> PC:  "LISTO"     terminó el setup
-//                   "FRUTA"     una fruta cortó la barrera infrarroja antes del servo
-//                   "BOTON"     el operario apretó el botón de nuevo lote
-//                   "OK C3"     servo movido
-//                   "ERROR ..." orden desconocida
+// PC -> Arduino: D1G/D1E (desviar en servo 1), D2Y/D2E (desviar en servo 2),
+//                P1- (pasar sensor 1), P2R/P2E (pasar sensor 2), ERR, P
+// Arduino -> PC: S1/S2, OK ..., FIN D1/FIN D2, LISTO, ERROR ...
 //
-// La decisión (qué caja) la toma el PC. El Arduino solo mide y mueve.
-// =====================================================================
+// Entradas activas en LOW: supuesto para E18-D80NK NPN. Confirmar la variante
+// electrica antes de conectar sus salidas al Uno.
 
-// Pines
-const int PIN_SERVO   = 9;   // PWM, señal del servo
-const int PIN_BARRERA = 2;   // sensor IR (módulo de obstáculo: LOW cuando hay fruta)
-const int PIN_BOTON   = 3;   // botón a GND (se usa la resistencia interna pull-up)
+const byte PIN_SENSOR_1 = 2;
+const byte PIN_SENSOR_2 = 3;
+const byte PIN_LED_VERDE = 4;
+const byte PIN_LED_AMARILLO = 5;
+const byte PIN_LED_ROJO = 6;
+const byte PIN_LED_AZUL = 7;
+const byte PIN_SERVO_1 = 9;
+const byte PIN_SERVO_2 = 10;
 
-// Ángulo del servo para cada caja (índice 1..4). Ajustar con la maqueta.
-// Caja 1 = Pasable, 2 = Buena-Chica, 3 = Buena-Mediana, 4 = Buena-Grande
-const int ANGULO_CAJA[5] = {90, 30, 70, 110, 150};
-const int ANGULO_REPOSO  = 90;
+const byte NIVEL_FRUTA_PRESENTE = LOW;
+const unsigned long REBOTE_SENSOR_MS = 25;
 
-// Si el sensor IR entrega HIGH cuando detecta, cambiar a HIGH
-const int NIVEL_FRUTA_PRESENTE = LOW;
+// Ajustes provisionales: calibrar sin fruta y sin forzar la mecanica.
+const int ANGULO_REPOSO_1 = 90;
+const int ANGULO_DESVIO_1 = 45;
+const int ANGULO_REPOSO_2 = 90;
+const int ANGULO_DESVIO_2 = 45;
+const unsigned long TIEMPO_DESVIO_MS = 400;
+const unsigned long TIEMPO_LED_MS = 350;
+const unsigned long TIEMPO_AZUL_MS = 250;
+const unsigned long TIEMPO_ERROR_MS = 3000;
+const size_t MAX_LONGITUD_ORDEN = 20;
 
-// Tiempos anti-rebote
-const unsigned long REBOTE_BARRERA_MS = 80;
-const unsigned long REBOTE_BOTON_MS   = 250;
+Servo servo1;
+Servo servo2;
 
-Servo miServo;
-String linea = "";
+char linea[MAX_LONGITUD_ORDEN + 1];
+size_t longitudLinea = 0;
+bool ordenDemasiadoLarga = false;
 
-bool barreraAnterior = false;
-unsigned long ultimoCambioBarrera = 0;
-bool botonAnterior = HIGH;
-unsigned long ultimoBoton = 0;
+bool lecturaCruda[2] = {HIGH, HIGH};
+bool lecturaEstable[2] = {HIGH, HIGH};
+unsigned long ultimoCambio[2] = {0, 0};
 
-void setup() {
-  Serial.begin(9600);
-  pinMode(PIN_BARRERA, INPUT);
-  pinMode(PIN_BOTON, INPUT_PULLUP);
-  miServo.attach(PIN_SERVO);
-  miServo.write(ANGULO_REPOSO);
-  Serial.println("LISTO");
+bool servoOcupado[2] = {false, false};
+unsigned long finDesvio[2] = {0, 0};
+char colorAlTerminar[2] = {'-', '-'};
+bool errorAlTerminar[2] = {false, false};
+
+char colorActual = '-';
+unsigned long finColor = 0;
+unsigned long finAzul = 0;
+unsigned long finError = 0;
+
+bool vigente(unsigned long fin) {
+  return fin != 0 && (long)(millis() - fin) < 0;
 }
 
-void procesarOrden(String orden) {
-  orden.trim();
-  if (orden.length() == 0) return;
+void avisarError() {
+  finError = millis() + TIEMPO_ERROR_MS;
+}
 
-  if (orden == "P") {
-    Serial.println("PONG");
+void mostrarResultado(char color, bool error) {
+  colorActual = color;
+  finColor = color == '-' ? 0 : millis() + TIEMPO_LED_MS;
+  finAzul = millis() + TIEMPO_AZUL_MS;
+  if (error) avisarError();
+}
+
+void actualizarLeds() {
+  bool verde = false;
+  bool amarillo = false;
+  bool rojo = false;
+  bool azul = false;
+
+  if (vigente(finError)) {
+    bool encendidos = ((millis() / 200) % 2) == 0;
+    verde = amarillo = rojo = azul = encendidos;
+  } else {
+    verde = colorActual == 'G' && vigente(finColor);
+    amarillo = colorActual == 'Y' && vigente(finColor);
+    rojo = colorActual == 'R' && vigente(finColor);
+    azul = vigente(finAzul);
+  }
+
+  digitalWrite(PIN_LED_VERDE, verde ? HIGH : LOW);
+  digitalWrite(PIN_LED_AMARILLO, amarillo ? HIGH : LOW);
+  digitalWrite(PIN_LED_ROJO, rojo ? HIGH : LOW);
+  digitalWrite(PIN_LED_AZUL, azul ? HIGH : LOW);
+}
+
+void iniciarDesvio(byte indice, char color, bool error) {
+  if (servoOcupado[indice]) {
+    Serial.print(F("ERROR SERVO"));
+    Serial.println(indice + 1);
+    avisarError();
     return;
   }
-  if (orden.length() == 2 && orden.charAt(0) == 'C') {
-    int caja = orden.charAt(1) - '0';
-    if (caja >= 1 && caja <= 4) {
-      miServo.write(ANGULO_CAJA[caja]);
-      Serial.print("OK C");
-      Serial.println(caja);
-      return;
-    }
+
+  Servo &servo = indice == 0 ? servo1 : servo2;
+  int angulo = indice == 0 ? ANGULO_DESVIO_1 : ANGULO_DESVIO_2;
+  servo.write(angulo);
+  servoOcupado[indice] = true;
+  finDesvio[indice] = millis() + TIEMPO_DESVIO_MS;
+  colorAlTerminar[indice] = color;
+  errorAlTerminar[indice] = error;
+  Serial.print(F("OK D"));
+  Serial.println(indice + 1);
+}
+
+void actualizarServos() {
+  for (byte i = 0; i < 2; i++) {
+    if (!servoOcupado[i] || vigente(finDesvio[i])) continue;
+
+    Servo &servo = i == 0 ? servo1 : servo2;
+    int reposo = i == 0 ? ANGULO_REPOSO_1 : ANGULO_REPOSO_2;
+    servo.write(reposo);
+    servoOcupado[i] = false;
+    mostrarResultado(colorAlTerminar[i], errorAlTerminar[i]);
+    Serial.print(F("FIN D"));
+    Serial.println(i + 1);
   }
-  Serial.print("ERROR orden desconocida: ");
-  Serial.println(orden);
+}
+
+void procesarOrden(const char* orden) {
+  if (orden[0] == '\0') return;
+
+  if (strcmp(orden, "P") == 0) {
+    Serial.println(F("PONG"));
+  } else if (strcmp(orden, "ERR") == 0) {
+    avisarError();
+    Serial.println(F("OK ERR"));
+  } else if (strcmp(orden, "P1-") == 0) {
+    Serial.println(F("OK P1"));
+  } else if (strcmp(orden, "P2R") == 0 || strcmp(orden, "P2E") == 0) {
+    bool error = orden[2] == 'E';
+    mostrarResultado('R', error);
+    Serial.println(F("OK P2"));
+  } else if (strcmp(orden, "D1G") == 0 || strcmp(orden, "D1E") == 0) {
+    bool error = orden[2] == 'E';
+    iniciarDesvio(0, error ? '-' : 'G', error);
+  } else if (strcmp(orden, "D2Y") == 0 || strcmp(orden, "D2E") == 0) {
+    bool error = orden[2] == 'E';
+    iniciarDesvio(1, error ? '-' : 'Y', error);
+  } else {
+    avisarError();
+    Serial.print(F("ERROR ORDEN "));
+    Serial.println(orden);
+  }
 }
 
 void leerSerial() {
-  // Lectura sin bloquear: se arma la línea carácter por carácter
   while (Serial.available() > 0) {
     char c = Serial.read();
     if (c == '\n') {
-      procesarOrden(linea);
-      linea = "";
-    } else if (c != '\r' && linea.length() < 20) {
-      linea += c;
+      if (ordenDemasiadoLarga) {
+        avisarError();
+        Serial.println(F("ERROR ORDEN LARGA"));
+      } else {
+        linea[longitudLinea] = '\0';
+        procesarOrden(linea);
+      }
+      longitudLinea = 0;
+      ordenDemasiadoLarga = false;
+    } else if (c != '\r' && !ordenDemasiadoLarga) {
+      if (longitudLinea < MAX_LONGITUD_ORDEN) {
+        linea[longitudLinea++] = c;
+      } else {
+        ordenDemasiadoLarga = true;
+      }
     }
   }
 }
 
-void revisarBarrera() {
-  bool hayFruta = digitalRead(PIN_BARRERA) == NIVEL_FRUTA_PRESENTE;
+void revisarSensor(byte indice, byte pin) {
+  bool lectura = digitalRead(pin);
   unsigned long ahora = millis();
-  if (hayFruta != barreraAnterior && ahora - ultimoCambioBarrera > REBOTE_BARRERA_MS) {
-    ultimoCambioBarrera = ahora;
-    barreraAnterior = hayFruta;
-    if (hayFruta) {
-      Serial.println("FRUTA");    // se avisa solo al entrar la fruta, no al salir
+
+  if (lectura != lecturaCruda[indice]) {
+    lecturaCruda[indice] = lectura;
+    ultimoCambio[indice] = ahora;
+  }
+  if (lectura != lecturaEstable[indice] &&
+      ahora - ultimoCambio[indice] >= REBOTE_SENSOR_MS) {
+    lecturaEstable[indice] = lectura;
+    if (lecturaEstable[indice] == NIVEL_FRUTA_PRESENTE) {
+      Serial.println(indice == 0 ? F("S1") : F("S2"));
     }
   }
 }
 
-void revisarBoton() {
-  bool estado = digitalRead(PIN_BOTON);
-  unsigned long ahora = millis();
-  if (estado == LOW && botonAnterior == HIGH && ahora - ultimoBoton > REBOTE_BOTON_MS) {
-    ultimoBoton = ahora;
-    Serial.println("BOTON");
-  }
-  botonAnterior = estado;
+void setup() {
+  pinMode(PIN_SENSOR_1, INPUT_PULLUP);
+  pinMode(PIN_SENSOR_2, INPUT_PULLUP);
+  pinMode(PIN_LED_VERDE, OUTPUT);
+  pinMode(PIN_LED_AMARILLO, OUTPUT);
+  pinMode(PIN_LED_ROJO, OUTPUT);
+  pinMode(PIN_LED_AZUL, OUTPUT);
+
+  servo1.attach(PIN_SERVO_1);
+  servo2.attach(PIN_SERVO_2);
+  servo1.write(ANGULO_REPOSO_1);
+  servo2.write(ANGULO_REPOSO_2);
+
+  Serial.begin(9600);
+  Serial.println(F("LISTO"));
 }
 
 void loop() {
   leerSerial();
-  revisarBarrera();
-  revisarBoton();
-  // Sin delay(): el loop debe ser rápido para no perder frutas en la barrera
+  revisarSensor(0, PIN_SENSOR_1);
+  revisarSensor(1, PIN_SENSOR_2);
+  actualizarServos();
+  actualizarLeds();
 }

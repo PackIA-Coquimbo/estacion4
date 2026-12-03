@@ -11,7 +11,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 import normalizar  # noqa: E402
 from clasificador import ColaFIFO, GestorBache, decidir, PaqueteFruta  # noqa: E402
-from fuentes import FuenteArchivos, ReporteE4  # noqa: E402
+from fuentes import FuenteArchivos, FuenteE5, ReporteE4  # noqa: E402
 
 
 def paquete(estado, tamano, conf=0.9):
@@ -47,11 +47,13 @@ class TestRegla(unittest.TestCase):
         self.assertEqual(decidir(paquete("Pasable", "Grande")).caja, 1)
         self.assertEqual(decidir(paquete("Pasable", None)).caja, 1)     # pasable no necesita tamaño
         self.assertEqual(decidir(paquete("Buena", "Chica")).caja, 2)
-        self.assertEqual(decidir(paquete("Buena", "Mediana")).caja, 3)
-        self.assertEqual(decidir(paquete("Buena", "Grande")).caja, 4)
+        self.assertEqual(decidir(paquete("Buena", "Mediana")).caja, 2)
+        self.assertEqual(decidir(paquete("Buena", "Grande")).caja, 3)
 
     def test_categorias_para_e5(self):
         self.assertEqual(decidir(paquete("Buena", "Grande")).categoria_final, "exportacion")
+        self.assertEqual(decidir(paquete("Buena", "Chica")).categoria_final, "mercado_nacional")
+        self.assertEqual(decidir(paquete("Buena", "Mediana")).categoria_final, "exportacion")
         self.assertEqual(decidir(paquete("Mala", "Grande")).categoria_final, "rechazo")
         d = decidir(paquete("Buena", None))
         self.assertEqual((d.categoria_final, d.motivo, d.requiere_revision_manual),
@@ -87,6 +89,13 @@ class TestCola(unittest.TestCase):
         self.assertEqual(g.historial[0]["id_lote"], "L1")
         self.assertEqual(g.historial[0]["total_frutas"], 2)
 
+    def test_cuenta_tamanos_agrupados_en_la_caja_fisica_dos(self):
+        gestor = GestorBache()
+        for i, tamano in enumerate(("Chica", "Mediana"), start=1):
+            fruta = PaqueteFruta(i, 0.0, "L", None, f"M-{i}", True, "Buena", 0.9, tamano)
+            gestor.registrar(decidir(fruta), 0.0)
+        self.assertEqual(gestor.conteo_actual(), [0, 1, 1, 0])
+
 
 class TestFuenteArchivos(unittest.TestCase):
     """Usa el formato real de los manifiestos de E1 y del resultado de E2."""
@@ -118,18 +127,88 @@ class TestFuenteArchivos(unittest.TestCase):
             self.assertEqual(decidir(p1).caja, 4)
 
     def test_reporte_e4_cumple_contrato(self):
-        reporte = ReporteE4(None, {"G-1": 2})
+        reporte = ReporteE4(None)
         c = ColaFIFO()
-        for f in ("F1", "F2"):
-            c.nueva_fruta(time.time(), "L", "G-1", f)
-            c.rellenar_por_id("G-1", f, estado="Buena", tamano="Mediana", confianza=0.8)
-        self.assertEqual(reporte.agregar(c.disparo_sensor()), [])          # espera la 2.ª fruta
+        c.nueva_fruta(time.time(), "L", id_fruta="M-0001")
+        c.rellenar_siguiente("estado", "Buena")
+        c.rellenar_siguiente("tamano", "Mediana")
         msg = json.loads(reporte.agregar(c.disparo_sensor())[0].split("E4 -> ", 1)[1])
-        self.assertEqual(set(msg), {"id_lote", "id_grupo", "estacion", "timestamp", "frutas"})
+        self.assertEqual(set(msg), {"id_lote", "id_fruta", "estacion", "timestamp", "datos"})
         self.assertEqual(msg["estacion"], "E4")
         self.assertTrue(msg["timestamp"].endswith("Z"))
-        self.assertEqual(set(msg["frutas"][0]),
-                         {"id_fruta", "categoria_final", "probabilidad", "requiere_revision_manual"})
+        self.assertEqual(msg["id_fruta"], "M-0001")
+        self.assertEqual(set(msg["datos"]),
+                         {"categoria_final", "probabilidad", "requiere_revision_manual"})
+
+
+class TestFuenteE5(unittest.TestCase):
+    class ClienteFalso:
+        def __init__(self):
+            self.frutas = [{
+                "id_fruta": "M-0002", "ingreso": "2026-12-03T10:00:01Z",
+                "calidad_visual": None, "confianza_visual": None,
+                "diametro_mm": None, "tamano": None, "categoria_final": None,
+            }, {
+                "id_fruta": "M-0001", "ingreso": "2026-12-03T10:00:00Z",
+                "calidad_visual": None, "confianza_visual": None,
+                "diametro_mm": None, "tamano": None, "categoria_final": None,
+            }]
+
+        def get(self, ruta):
+            if ruta == "/api/v1/estaciones/estado":
+                return {"id_lote": "LOTE-X"}
+            self.ultima_ruta = ruta
+            return {"frutas": self.frutas}
+
+    def test_fuente_lee_v3_y_actualiza_la_fruta_por_id(self):
+        cliente = self.ClienteFalso()
+        fuente = FuenteE5(cliente)
+        cola = ColaFIFO()
+        fuente.leer(cola)
+        self.assertEqual(len(cola), 2)
+        self.assertEqual([p.id_fruta for p in cola], ["M-0001", "M-0002"])
+        self.assertEqual(cola.cola[0].id_lote, "LOTE-X")
+        self.assertIn("/api/v1/lotes/LOTE-X/frutas?limit=100", cliente.ultima_ruta)
+
+        cliente.frutas[1].update(
+            calidad_visual="alta", confianza_visual=0.9, tamano="mediano", diametro_mm=64
+        )
+        fuente.refrescar(cola)
+        self.assertEqual((cola.cola[0].estado, cola.cola[0].tamano), ("Buena", "Mediana"))
+
+
+class TestReintentosE5(unittest.TestCase):
+    def test_reintenta_el_mismo_payload_v3(self):
+        class ClienteFalso:
+            ultimo_error = "sin conexión"
+
+            def __init__(self):
+                self.payloads = []
+                self.estados = [None, 201]
+
+            def post(self, ruta, payload):
+                self.payloads.append((ruta, payload.copy()))
+                return self.estados.pop(0)
+
+        cliente = ClienteFalso()
+        reporte = ReporteE4(cliente)
+        d = decidir(paquete("Buena", "Grande"))
+        reporte.agregar(d)
+        reporte.revisar(time.time() + 10)
+        self.assertEqual(len(cliente.payloads), 2)
+        self.assertEqual(cliente.payloads[0], cliente.payloads[1])
+
+
+class TestArduinoSimulado(unittest.TestCase):
+    def test_pasa_al_segundo_sensor_si_no_usa_el_primer_desvio(self):
+        from arduino import ArduinoSimulado
+
+        cola = ColaFIFO()
+        cola.nueva_fruta(time.time() - 1, "L", id_fruta="M-0001")
+        simulado = ArduinoSimulado(cola, retardo_s=0)
+        self.assertEqual(simulado.eventos(), ["S1"])
+        simulado.accion("P1-")
+        self.assertEqual(simulado.eventos(), ["S2"])
 
 
 if __name__ == "__main__":
