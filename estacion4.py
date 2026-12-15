@@ -31,16 +31,16 @@ def log(msg: str):
 
 
 def orden_sensor1(d: Decision) -> str:
-    if d.motivo != "ok":
-        return "D1E"
+    if d.motivo != "ok" or d.paquete.estado in ("Pasable", "Mala"):
+        return "P1-"
     if d.paquete.estado == "Buena" and d.paquete.tamano == "Chica":
         return "D1G"
     return "P1-"
 
 
 def orden_sensor2(d: Decision) -> str:
-    if d.requiere_revision_manual:
-        return "P2E"
+    if d.motivo != "ok" or d.paquete.estado in ("Pasable", "Mala"):
+        return "P2R"
     if d.paquete.estado == "Buena" and d.paquete.tamano in ("Mediana", "Grande"):
         return "D2Y"
     return "P2R"

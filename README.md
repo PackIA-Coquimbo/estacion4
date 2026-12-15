@@ -18,9 +18,11 @@ E2 y el tamaño de E3, y mantiene el resultado asociado a cada fruta:
 - Una naranja **buena chica** se detecta en el sensor 1 y se desvía con el servo 2.
 - Una naranja **buena mediana o grande** pasa el sensor 1; al detectarse en el sensor 2,
   se desvía con el servo 1.
-- Una naranja **pasable/marginal** pasa ambos sensores sin que se accione un servo.
-- Rechazo, revisión explícita o datos necesarios incompletos conservan el desvío de
-  contingencia con el servo 2 y generan el reporte correspondiente a E5.
+- Una naranja **pasable/marginal o mala** pasa ambos sensores sin que se accione un
+  servo, sin importar su tamaño. E4 conserva su categoría (`proceso` o `rechazo`) al
+  reportarla a E5.
+- Una revisión explícita o datos necesarios incompletos también pasan ambos sensores
+  sin servo; E4 los reporta como `revision_manual` a E5.
 - D1 acciona físicamente el servo 2; D2 acciona el servo 1. Cada movimiento espera 500 ms
   después de recibir la orden. La parada remota con E6 todavía no está integrada.
 - E4 asocia las dos detecciones a la misma fruta por orden FIFO. Si el primer desvío
@@ -108,12 +110,12 @@ los tenga (cola FIFO).
 
 | Estado (E2) | Tamaño (E3) | Acción física | Categoría para E5 |
 |---|---|---|---|
-| Pasable/marginal | cualquiera | Pasa por ambos sensores, sin servo | proceso |
+| Pasable/marginal | ignorado | Pasa por ambos sensores, sin servo | proceso |
+| Mala | ignorado | Pasa por ambos sensores, sin servo | rechazo |
 | Buena | Chica (< 58,5 mm) | Sensor 1 → servo 2 | mercado nacional |
 | Buena | Mediana (58,5 a < 65 mm) | Sensor 1, luego sensor 2 → servo 1 | exportación |
 | Buena | Grande (≥ 65 mm) | Sensor 1, luego sensor 2 → servo 1 | exportación |
-| Mala | — | Contingencia: sensor 1 → servo 2 | rechazo |
-| Revisión o faltan datos | — | Contingencia: sensor 1 → servo 2 | revision_manual |
+| Revisión o faltan datos | — | Pasa por ambos sensores, sin servo | revision_manual |
 
 Equivalencias aceptadas (`normalizar.py`):
 - **Buena:** `buen_estado` (E2) o `alta` (contrato E5).

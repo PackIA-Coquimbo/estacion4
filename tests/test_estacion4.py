@@ -71,15 +71,19 @@ class TestRegla(unittest.TestCase):
         chica = decidir(paquete("Buena", "Chica"))
         mediana = decidir(paquete("Buena", "Mediana"))
         grande = decidir(paquete("Buena", "Grande"))
-        pasable = decidir(paquete("Pasable", None))
+        pasables = (decidir(paquete("Pasable", None)), decidir(paquete("Pasable", "Grande")))
+        malas = (decidir(paquete("Mala", None)), decidir(paquete("Mala", "Grande")))
+        incompletas = (decidir(paquete("Buena", None)), decidir(paquete("Revision", "Grande")))
 
         self.assertEqual(orden_sensor1(chica), "D1G")
-        for fruta in (mediana, grande, pasable):
+        self.assertEqual(malas[0].categoria_final, "rechazo")
+        for fruta in (mediana, grande) + pasables + malas + incompletas:
             with self.subTest(estado=fruta.paquete.estado, tamano=fruta.paquete.tamano):
                 self.assertEqual(orden_sensor1(fruta), "P1-")
         self.assertEqual(orden_sensor2(mediana), "D2Y")
         self.assertEqual(orden_sensor2(grande), "D2Y")
-        self.assertEqual(orden_sensor2(pasable), "P2R")
+        for fruta in pasables + malas + incompletas:
+            self.assertEqual(orden_sensor2(fruta), "P2R")
 
 
 class TestCola(unittest.TestCase):
