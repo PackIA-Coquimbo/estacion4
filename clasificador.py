@@ -5,8 +5,8 @@ Flujo:
   1. Llega una fruta nueva (E1 la registró)  -> cola.nueva_fruta(...)
   2. Llegan datos de E2 y E3                 -> cola.rellenar_por_id(...)   si traen id
                                                 cola.rellenar_siguiente(...) si no traen id
-  3. La fruta corta la barrera IR del servo  -> d = cola.disparo_sensor()
-  4. Se mueve el servo a d.caja y se suma al lote -> gestor.registrar(d)
+  3. La fruta corta el sensor 1              -> d = cola.disparo_sensor()
+  4. E4 define el paso por sensores/servo y suma al lote -> gestor.registrar(d)
 """
 from __future__ import annotations
 
@@ -58,16 +58,15 @@ class Decision:
 
 def decidir(p: PaqueteFruta) -> Decision:
     """
-    Regla del servo:
-      Pasable -> Caja 1 (desvío 1)
-      Buena   -> Chica/Mediana: Caja 2 (desvío 2) | Grande: Caja 3 (salida final)
-      Mala    -> CAJA_RECHAZO, categoría "rechazo"
-      Revisión o faltan datos -> CAJA_REVISION, categoría "revision_manual"
-      La primera caja es la contingencia hasta integrar una parada de cinta con E6.
+    La decisión conserva grupo/categoría; el recorrido físico se selecciona en E4.
+      Pasable -> categoría "proceso"
+      Buena   -> Chica: mercado nacional | Mediana/Grande: exportación
+      Mala    -> categoría "rechazo"
+      Revisión o faltan datos -> categoría "revision_manual"
     """
     conf = p.confianza if p.confianza is not None else 0.0
     if p.estado == "Mala":
-        return Decision(p, config.CAJA_RECHAZO, "rechazo", conf, conf < config.CONFIANZA_MINIMA, "mala")
+        return Decision(p, config.CAJA_RECHAZO, "rechazo", conf, False, "mala")
     if p.estado == "Pasable":
         caja = 1
         categoria = "proceso"
@@ -77,7 +76,7 @@ def decidir(p: PaqueteFruta) -> Decision:
     else:
         motivo = "revision" if p.estado == "Revision" else "incompleto"
         return Decision(p, config.CAJA_REVISION, "revision_manual", conf, True, motivo)
-    return Decision(p, caja, categoria, conf, conf < config.CONFIANZA_MINIMA, "ok")
+    return Decision(p, caja, categoria, conf, False, "ok")
 
 
 # ---------------------------------------------------------------------------

@@ -11,6 +11,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 import normalizar  # noqa: E402
 from clasificador import ColaFIFO, GestorBache, decidir, PaqueteFruta  # noqa: E402
+from estacion4 import orden_sensor1, orden_sensor2  # noqa: E402
 from fuentes import FuenteArchivos, FuenteE5, ReporteE4  # noqa: E402
 
 
@@ -59,7 +60,26 @@ class TestRegla(unittest.TestCase):
         d = decidir(paquete("Buena", None))
         self.assertEqual((d.categoria_final, d.caja, d.motivo, d.requiere_revision_manual),
                          ("revision_manual", 1, "incompleto", True))
-        self.assertTrue(decidir(paquete("Buena", "Grande", conf=0.5)).requiere_revision_manual)
+        baja_confianza = decidir(paquete("Buena", "Grande", conf=0.5))
+        self.assertEqual((baja_confianza.caja, baja_confianza.categoria_final), (3, "exportacion"))
+        self.assertFalse(baja_confianza.requiere_revision_manual)
+        self.assertFalse(decidir(paquete("Pasable", None, conf=0.2)).requiere_revision_manual)
+        self.assertFalse(decidir(paquete("Mala", None, conf=0.1)).requiere_revision_manual)
+        self.assertTrue(decidir(paquete("Revision", "Grande", conf=0.99)).requiere_revision_manual)
+
+    def test_ruta_por_tamano_y_calidad(self):
+        chica = decidir(paquete("Buena", "Chica"))
+        mediana = decidir(paquete("Buena", "Mediana"))
+        grande = decidir(paquete("Buena", "Grande"))
+        pasable = decidir(paquete("Pasable", None))
+
+        self.assertEqual(orden_sensor1(chica), "D1G")
+        for fruta in (mediana, grande, pasable):
+            with self.subTest(estado=fruta.paquete.estado, tamano=fruta.paquete.tamano):
+                self.assertEqual(orden_sensor1(fruta), "P1-")
+        self.assertEqual(orden_sensor2(mediana), "D2Y")
+        self.assertEqual(orden_sensor2(grande), "D2Y")
+        self.assertEqual(orden_sensor2(pasable), "P2R")
 
 
 class TestCola(unittest.TestCase):

@@ -6,21 +6,23 @@ detecta el paso en dos sensores, acciona dos servos y controla los LEDs.
 
 ```
 E1/E2/E3 ──LAN──> E5 <──LAN──> Laptop E4 ──USB serial──> Arduino
-                                  Python                  ├─ Sensor 1 -> desvío 1
-                                  regla + IA              └─ Sensor 2 -> desvío 2 / caja final
+                                  Python                  ├─ Sensor 1 -> servo 2 (chica)
+                                  regla + IA              └─ Sensor 2 -> servo 1 (mediana/grande)
 ```
 
 ## Flujo físico
 
-Las mandarinas pasan **de una en una y sin adelantarse**. En E4:
+Las mandarinas pasan **de una en una y sin adelantarse**. E4 consulta la clasificación de
+E2 y el tamaño de E3, y mantiene el resultado asociado a cada fruta:
 
-- El sensor 1 corresponde al primer desvío. Las marginales/inmaduras se empujan a la
-  caja 1; las demás pasan al segundo sensor.
-- El sensor 2 corresponde al segundo desvío. Las pequeñas y medianas se empujan a la
-  caja 2; las grandes pasan al final de la cinta, caja 3.
-- Una decisión de rechazo, revisión o falta de datos usa la caja 1 como contingencia y
-  genera una alerta E4 en E5. La parada remota de la cinta con E6 todavía no está
-  integrada.
+- Una naranja **buena chica** se detecta en el sensor 1 y se desvía con el servo 2.
+- Una naranja **buena mediana o grande** pasa el sensor 1; al detectarse en el sensor 2,
+  se desvía con el servo 1.
+- Una naranja **pasable/marginal** pasa ambos sensores sin que se accione un servo.
+- Rechazo, revisión explícita o datos necesarios incompletos conservan el desvío de
+  contingencia con el servo 2 y generan el reporte correspondiente a E5.
+- D1 acciona físicamente el servo 2; D2 acciona el servo 1. Cada movimiento espera 500 ms
+  después de recibir la orden. La parada remota con E6 todavía no está integrada.
 - E4 asocia las dos detecciones a la misma fruta por orden FIFO. Si el primer desvío
   falla físicamente, el segundo sensor puede detectar una secuencia inesperada y E4
   parpadea todos los LEDs.
@@ -106,11 +108,12 @@ los tenga (cola FIFO).
 
 | Estado (E2) | Tamaño (E3) | Acción física | Categoría para E5 |
 |---|---|---|---|
-| Pasable/marginal | cualquiera | Desvío 1 → caja 1 | proceso |
-| Buena | Chica o mediana | Desvío 2 → caja 2 | chica: mercado nacional; mediana: exportación |
-| Buena | Grande | Pasa al final → caja 3 | exportación |
-| Mala | — | Contingencia: desvío 1 → caja 1 | rechazo |
-| Revisión o faltan datos | — | Contingencia: desvío 1 → caja 1 | revision_manual |
+| Pasable/marginal | cualquiera | Pasa por ambos sensores, sin servo | proceso |
+| Buena | Chica (< 58,5 mm) | Sensor 1 → servo 2 | mercado nacional |
+| Buena | Mediana (58,5 a < 65 mm) | Sensor 1, luego sensor 2 → servo 1 | exportación |
+| Buena | Grande (≥ 65 mm) | Sensor 1, luego sensor 2 → servo 1 | exportación |
+| Mala | — | Contingencia: sensor 1 → servo 2 | rechazo |
+| Revisión o faltan datos | — | Contingencia: sensor 1 → servo 2 | revision_manual |
 
 Equivalencias aceptadas (`normalizar.py`):
 - **Buena:** `buen_estado` (E2) o `alta` (contrato E5).
@@ -118,7 +121,9 @@ Equivalencias aceptadas (`normalizar.py`):
 - **Mala:** `mal_estado` o `defectos_visibles`.
 - **Tamaño:** `chico` o `pequeno` → Chica. Si solo llega el diámetro, se usan los límites
   de E3: < 58,5 mm Chica, < 65 mm Mediana, si no Grande.
-- Si la confianza de E2 es < 0,70 se marca `requiere_revision_manual`, igual que en E5.
+- E4 no aplica un umbral de confianza a la clasificación de E2. La confianza se conserva
+  como dato informativo; la revisión manual se solicita si E2 indica `Revision` o faltan
+  datos necesarios para decidir.
 
 ## Arduino (`main.cpp`)
 

@@ -5,9 +5,9 @@
 // E4: dos sensores secuenciales, dos servos y cuatro indicadores LED.
 // E1/E2/E3 y la decision se ejecutan en la laptop; aqui solo se detecta y desvía.
 //
-// PC -> Arduino: D1G/D1E (desviar en servo 1), D2Y/D2E (desviar en servo 2),
+// PC -> Arduino: D1G/D1E (caja 1, servo 2), D2Y/D2E (caja 2, servo 1),
 //                P1- (pasar sensor 1), P2R/P2E (pasar sensor 2), ERR, P
-// Arduino -> PC: S1/S2, OK ..., FIN D1/FIN D2, LISTO, ERROR ...
+// Arduino -> PC: S1/S2, PENDIENTE D..., OK D... (servo fisico), FIN D..., LISTO, ERROR ...
 //
 // Entradas activas en LOW: supuesto para E18-D80NK NPN. Confirmar la variante
 // electrica antes de conectar sus salidas al Uno.
@@ -23,12 +23,13 @@ const byte PIN_SERVO_2 = 10;
 
 const byte NIVEL_FRUTA_PRESENTE = LOW;
 const unsigned long REBOTE_SENSOR_MS = 25;
+const unsigned long RETARDO_SERVO_MS = 500;
 
 // Ajustes provisionales: calibrar sin fruta y sin forzar la mecanica.
-const int ANGULO_REPOSO_1 = 90;
-const int ANGULO_DESVIO_1 = 45;
-const int ANGULO_REPOSO_2 = 90;
-const int ANGULO_DESVIO_2 = 45;
+const int ANGULO_REPOSO_1 = 179;
+const int ANGULO_DESVIO_1 = 40;
+const int ANGULO_REPOSO_2 = 1;
+const int ANGULO_DESVIO_2 = 120;
 const unsigned long TIEMPO_DESVIO_MS = 400;
 const unsigned long TIEMPO_LED_MS = 350;
 const unsigned long TIEMPO_AZUL_MS = 250;
@@ -50,6 +51,10 @@ bool servoOcupado[2] = {false, false};
 unsigned long finDesvio[2] = {0, 0};
 char colorAlTerminar[2] = {'-', '-'};
 bool errorAlTerminar[2] = {false, false};
+bool desvioPendiente[2] = {false, false};
+unsigned long momentoDesvioPendiente[2] = {0, 0};
+char colorDesvioPendiente[2] = {'-', '-'};
+bool errorDesvioPendiente[2] = {false, false};
 
 char colorActual = '-';
 unsigned long finColor = 0;
@@ -112,6 +117,35 @@ void iniciarDesvio(byte indice, char color, bool error) {
   Serial.println(indice + 1);
 }
 
+void programarDesvio(byte indice, char color, bool error) {
+  if (servoOcupado[indice] || desvioPendiente[indice]) {
+    Serial.print(F("ERROR SERVO"));
+    Serial.print(indice + 1);
+    Serial.println(F(" OCUPADO"));
+    avisarError();
+    return;
+  }
+
+  desvioPendiente[indice] = true;
+  momentoDesvioPendiente[indice] = millis() + RETARDO_SERVO_MS;
+  colorDesvioPendiente[indice] = color;
+  errorDesvioPendiente[indice] = error;
+  Serial.print(F("PENDIENTE D"));
+  Serial.println(indice + 1);
+}
+
+void actualizarDesviosPendientes() {
+  for (byte i = 0; i < 2; i++) {
+    if (!desvioPendiente[i] ||
+        (long)(millis() - momentoDesvioPendiente[i]) < 0) continue;
+
+    char color = colorDesvioPendiente[i];
+    bool error = errorDesvioPendiente[i];
+    desvioPendiente[i] = false;
+    iniciarDesvio(i, color, error);
+  }
+}
+
 void actualizarServos() {
   for (byte i = 0; i < 2; i++) {
     if (!servoOcupado[i] || vigente(finDesvio[i])) continue;
@@ -142,10 +176,10 @@ void procesarOrden(const char* orden) {
     Serial.println(F("OK P2"));
   } else if (strcmp(orden, "D1G") == 0 || strcmp(orden, "D1E") == 0) {
     bool error = orden[2] == 'E';
-    iniciarDesvio(0, error ? '-' : 'G', error);
+    programarDesvio(1, error ? '-' : 'G', error);
   } else if (strcmp(orden, "D2Y") == 0 || strcmp(orden, "D2E") == 0) {
     bool error = orden[2] == 'E';
-    iniciarDesvio(1, error ? '-' : 'Y', error);
+    programarDesvio(0, error ? '-' : 'Y', error);
   } else {
     avisarError();
     Serial.print(F("ERROR ORDEN "));
@@ -214,6 +248,7 @@ void loop() {
   leerSerial();
   revisarSensor(0, PIN_SENSOR_1);
   revisarSensor(1, PIN_SENSOR_2);
+  actualizarDesviosPendientes();
   actualizarServos();
   actualizarLeds();
 }

@@ -32,16 +32,9 @@ def tamano_por_diametro(diametro_mm: float) -> str:
     return "Mediana"
 
 
-# ---------------------------------------------------------------------------
-# Tres salidas físicas: primera calidad marginal/contingencia, segunda chica-mediana,
-# tercera grande. Mala y revisión usan la primera como contingencia mientras E6
-# no tenga una señal de parada integrada.
-# ---------------------------------------------------------------------------
-CAJAS = {1: "Marginal/Inmadura", 2: "Pequeña/Mediana", 3: "Grande"}
+# Estos grupos se usan para las métricas del lote; el recorrido físico se decide en E4.
 CAJA_RECHAZO = 1
 CAJA_REVISION = 1
-CONFIANZA_MINIMA = 0.70  # igual que E5: bajo esto se marca requiere_revision_manual
-
 # La caja 2 agrupa dos tamaños, pero E5 conserva su categoría comercial diferenciada.
 CATEGORIA_POR_TAMANO = {
     "Chica": "mercado_nacional",
