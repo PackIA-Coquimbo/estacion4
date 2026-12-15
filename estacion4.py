@@ -22,12 +22,28 @@ from collections import deque
 from datetime import datetime
 
 import config
-from clasificador import ColaFIFO, GestorBache
+from clasificador import ColaFIFO, Decision, GestorBache
 from fuentes import ClienteE5, FuenteArchivos, FuenteE5, ReporteE4
 
 
 def log(msg: str):
     print(f"[{datetime.now():%H:%M:%S}] {msg}", flush=True)
+
+
+def orden_sensor1(d: Decision) -> str:
+    if d.motivo != "ok":
+        return "D1E"
+    if d.paquete.estado == "Buena" and d.paquete.tamano == "Chica":
+        return "D1G"
+    return "P1-"
+
+
+def orden_sensor2(d: Decision) -> str:
+    if d.requiere_revision_manual:
+        return "P2E"
+    if d.paquete.estado == "Buena" and d.paquete.tamano in ("Mediana", "Grande"):
+        return "D2Y"
+    return "P2R"
 
 
 class PrediccionLote:
@@ -110,10 +126,10 @@ def main():
         gestor.registrar(d, momento)
         ia.tal_vez_predecir(gestor)
 
-    def reportar_salida(d):
+    def reportar_salida(d, destino: str):
         p = d.paquete
-        log(f"{p.id_fruta}: {p.estado} {p.tamano} -> Caja {d.caja} "
-            f"({config.CAJAS[d.caja]}) = {d.categoria_final} [{d.motivo}]")
+        log(f"{p.id_fruta}: {p.estado} {p.tamano} -> {destino} "
+            f"= {d.categoria_final} [{d.motivo}]")
         for msg in reporte.agregar(d):
             log(msg)
         if not a.sin_envio:
@@ -143,27 +159,25 @@ def main():
                         log("sensor 1 sin fruta en la cola; revisar sincronización de E1-E4")
                         continue
                     contabilizar_decision(d, t)
-                    if d.caja == 1:
-                        orden = "D1E" if d.requiere_revision_manual or d.motivo != "ok" else "D1G"
-                        arduino.accion(orden)
-                        reportar_salida(d)
-                    else:
-                        arduino.accion("P1-")
+                    orden = orden_sensor1(d)
+                    arduino.accion(orden)
+                    if orden == "P1-":
                         pendientes_sensor2.append(d)
-                        log(f"{d.paquete.id_fruta}: pasa el primer desvío; continúa al sensor 2")
+                        log(f"{d.paquete.id_fruta}: pasa el primer sensor; continúa al sensor 2")
+                    else:
+                        reportar_salida(d, "servo 2")
                 elif ev == "S2":
                     if not pendientes_sensor2:
                         arduino.accion("ERR")
                         log("sensor 2 sin fruta pendiente; revisar sincronización o desvío 1")
                         continue
                     d = pendientes_sensor2.popleft()
-                    t = time.time()
-                    if d.caja == 2:
-                        orden = "D2E" if d.requiere_revision_manual else "D2Y"
-                    else:
-                        orden = "P2E" if d.requiere_revision_manual else "P2R"
+                    orden = orden_sensor2(d)
                     arduino.accion(orden)
-                    reportar_salida(d)
+                    destino = "servo 1" if orden == "D2Y" else "pasa sin desvío"
+                    if orden == "P2E":
+                        destino = "pasa con alerta"
+                    reportar_salida(d, destino)
                 else:
                     log(f"Arduino: {ev}")
 
