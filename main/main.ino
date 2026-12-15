@@ -6,7 +6,8 @@
 // E1/E2/E3 y la decision se ejecutan en la laptop; aqui solo se detecta y desvía.
 //
 // PC -> Arduino: D1G/D1E (caja 1, servo 2), D2Y/D2E (caja 2, servo 1),
-//                P1- (pasar sensor 1), P2R/P2E (pasar sensor 2), ERR, P
+//                P1- (pasar sensor 1), P1S (pasar sensor 1 y habilitar S2),
+//                P2R/P2E (pasar sensor 2), ERR, P
 // Arduino -> PC: S1/S2, PENDIENTE D..., OK D... (servo fisico), FIN D..., LISTO, ERROR ...
 //
 // Entradas activas en LOW: supuesto para E18-D80NK NPN. Confirmar la variante
@@ -46,6 +47,7 @@ bool ordenDemasiadoLarga = false;
 bool lecturaCruda[2] = {HIGH, HIGH};
 bool lecturaEstable[2] = {HIGH, HIGH};
 unsigned long ultimoCambio[2] = {0, 0};
+bool sensor2Armado = false;
 
 bool servoOcupado[2] = {false, false};
 unsigned long finDesvio[2] = {0, 0};
@@ -60,6 +62,8 @@ char colorActual = '-';
 unsigned long finColor = 0;
 unsigned long finAzul = 0;
 unsigned long finError = 0;
+
+void armarSensor2();
 
 bool vigente(unsigned long fin) {
   return fin != 0 && (long)(millis() - fin) < 0;
@@ -170,6 +174,9 @@ void procesarOrden(const char* orden) {
     Serial.println(F("OK ERR"));
   } else if (strcmp(orden, "P1-") == 0) {
     Serial.println(F("OK P1"));
+  } else if (strcmp(orden, "P1S") == 0) {
+    armarSensor2();
+    Serial.println(F("OK P1"));
   } else if (strcmp(orden, "P2R") == 0 || strcmp(orden, "P2E") == 0) {
     bool error = orden[2] == 'E';
     mostrarResultado('R', error);
@@ -210,7 +217,18 @@ void leerSerial() {
   }
 }
 
+void armarSensor2() {
+  if (sensor2Armado) return;
+
+  sensor2Armado = true;
+  lecturaCruda[1] = digitalRead(PIN_SENSOR_2);
+  lecturaEstable[1] = lecturaCruda[1] == NIVEL_FRUTA_PRESENTE ? HIGH : lecturaCruda[1];
+  ultimoCambio[1] = millis();
+}
+
 void revisarSensor(byte indice, byte pin) {
+  if (indice == 1 && !sensor2Armado) return;
+
   bool lectura = digitalRead(pin);
   unsigned long ahora = millis();
 
@@ -223,6 +241,7 @@ void revisarSensor(byte indice, byte pin) {
     lecturaEstable[indice] = lectura;
     if (lecturaEstable[indice] == NIVEL_FRUTA_PRESENTE) {
       Serial.println(indice == 0 ? F("S1") : F("S2"));
+      if (indice == 1) sensor2Armado = false;
     }
   }
 }

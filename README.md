@@ -13,21 +13,23 @@ E1/E2/E3 ──LAN──> E5 <──LAN──> Laptop E4 ──USB serial──>
 ## Flujo físico
 
 Las mandarinas pasan **de una en una y sin adelantarse**. E4 consulta la clasificación de
-E2 y el tamaño de E3, y mantiene el resultado asociado a cada fruta:
+E2 y el tamaño de E3, y mantiene el resultado asociado a cada fruta. Antes de decidir en
+el sensor 1, vuelve a consultar E5 para incorporar cualquier dato de E3 que haya llegado
+desde la última lectura:
 
 - Una naranja **buena chica** se detecta en el sensor 1 y se desvía con el servo 2.
 - Una naranja **buena mediana o grande** pasa el sensor 1; al detectarse en el sensor 2,
   se desvía con el servo 1.
-- Una naranja **pasable/marginal o mala** pasa ambos sensores sin que se accione un
-  servo, sin importar su tamaño. E4 conserva su categoría (`proceso` o `rechazo`) al
-  reportarla a E5.
-- Una revisión explícita o datos necesarios incompletos también pasan ambos sensores
-  sin servo; E4 los reporta como `revision_manual` a E5.
+- Una naranja **pasable/marginal o mala** continúa físicamente sin que se accione un
+  servo, sin importar su tamaño. E4 las reporta a E5 al pasar S1 y no habilita S2.
+- Una revisión explícita o datos necesarios incompletos también continúan físicamente
+  sin servo; E4 las reporta como `revision_manual` al pasar S1 y no habilita S2.
+- El Arduino solo lee el sensor 2 después de recibir `P1S`, que E4 envía para una buena
+  mediana o grande. `P1-` permite continuar sin armar S2.
 - D1 acciona físicamente el servo 2; D2 acciona el servo 1. Cada movimiento espera 500 ms
   después de recibir la orden. La parada remota con E6 todavía no está integrada.
-- E4 asocia las dos detecciones a la misma fruta por orden FIFO. Si el primer desvío
-  falla físicamente, el segundo sensor puede detectar una secuencia inesperada y E4
-  parpadea todos los LEDs.
+- E4 asocia S1 y S2 por orden FIFO solo para las buenas medianas/grandes. Si el primer
+  desvío falla físicamente, el segundo sensor no se habilita para esa fruta.
 - El lote de E4 cambia cuando llega al primer sensor la primera fruta del lote nuevo.
 - **Tiempo muerto:** el tiempo entre la última fruta de una caja y la primera de la
   siguiente. La IA lo usa para detectar cambios de proveedor.
@@ -42,7 +44,8 @@ E2 y el tamaño de E3, y mantiene el resultado asociado a cada fruta:
 | `clasificador.py` | Cola FIFO por fruta, regla del servo y métricas del lote |
 | `fuentes.py` | Lee frutas v3 de E5, actualiza E2/E3 por `id_fruta` y envía E4 |
 | `arduino.py` | Comunicación serial con el Arduino (y uno simulado para probar) |
-| `main.cpp` | Firmware del Arduino: dos sensores, dos servos y cuatro LEDs |
+| `main/main.ino` | Firmware operativo del Arduino: dos sensores, dos servos y cuatro LEDs |
+| `main.cpp` | Archivo legado; no cargarlo como firmware de E4 |
 | `simulador.py`, `features.py`, `entrenar.py`, `predecir.py` | La IA que predice el lote |
 | `tests/` | Pruebas: `python -m unittest discover -s tests -v` |
 
@@ -85,7 +88,8 @@ python estacion4.py --fuente e5 --e5 http://192.168.0.10:8000 --simular-arduino
   decide, envía las órdenes seriales y registra el resultado en
   `POST /api/v1/ingest/e4`. Los reintentos conservan el mismo payload.
 - La IA Python no se carga en el Arduino Uno R3: se ejecuta en la laptop. El Arduino
-  recibe órdenes de desvío/paso y transmite `S1`/`S2`.
+  recibe órdenes de desvío/paso y transmite `S1`; solo transmite `S2` después de que E4
+  lo habilite para una buena mediana o grande.
 
 Inicia E4 antes de alimentar la cinta. Al arrancar, E4 incorpora frutas del lote actual
 que todavía no tengan decisión E4 registrada; asegúrate de que la cinta esté vacía si se
@@ -110,12 +114,12 @@ los tenga (cola FIFO).
 
 | Estado (E2) | Tamaño (E3) | Acción física | Categoría para E5 |
 |---|---|---|---|
-| Pasable/marginal | ignorado | Pasa por ambos sensores, sin servo | proceso |
-| Mala | ignorado | Pasa por ambos sensores, sin servo | rechazo |
+| Pasable/marginal | ignorado | Pasa sin servo; se reporta en S1, S2 no habilitado | proceso |
+| Mala | ignorado | Pasa sin servo; se reporta en S1, S2 no habilitado | rechazo |
 | Buena | Chica (< 58,5 mm) | Sensor 1 → servo 2 | mercado nacional |
 | Buena | Mediana (58,5 a < 65 mm) | Sensor 1, luego sensor 2 → servo 1 | exportación |
 | Buena | Grande (≥ 65 mm) | Sensor 1, luego sensor 2 → servo 1 | exportación |
-| Revisión o faltan datos | — | Pasa por ambos sensores, sin servo | revision_manual |
+| Revisión o faltan datos | — | Pasa sin servo; se reporta en S1, S2 no habilitado | revision_manual |
 
 Equivalencias aceptadas (`normalizar.py`):
 - **Buena:** `buen_estado` (E2) o `alta` (contrato E5).

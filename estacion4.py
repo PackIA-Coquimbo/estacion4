@@ -35,6 +35,8 @@ def orden_sensor1(d: Decision) -> str:
         return "P1-"
     if d.paquete.estado == "Buena" and d.paquete.tamano == "Chica":
         return "D1G"
+    if d.paquete.estado == "Buena" and d.paquete.tamano in ("Mediana", "Grande"):
+        return "P1S"
     return "P1-"
 
 
@@ -44,6 +46,11 @@ def orden_sensor2(d: Decision) -> str:
     if d.paquete.estado == "Buena" and d.paquete.tamano in ("Mediana", "Grande"):
         return "D2Y"
     return "P2R"
+
+
+def fruta_en_sensor1(fuente, cola: ColaFIFO, momento: float):
+    fuente.refrescar(cola)
+    return cola.disparo_sensor(momento)
 
 
 class PrediccionLote:
@@ -151,7 +158,7 @@ def main():
                 if ev == "S1":
                     t = time.time()
                     perdidos = len(cola.perdidos)
-                    d = cola.disparo_sensor(t)
+                    d = fruta_en_sensor1(fuente, cola, t)
                     for p in cola.perdidos[perdidos:]:
                         log(f"fruta perdida: {p.id_fruta or p.id_grupo} (nunca llegó al servo)")
                     if d is None:
@@ -161,9 +168,11 @@ def main():
                     contabilizar_decision(d, t)
                     orden = orden_sensor1(d)
                     arduino.accion(orden)
-                    if orden == "P1-":
+                    if orden == "P1S":
                         pendientes_sensor2.append(d)
                         log(f"{d.paquete.id_fruta}: pasa el primer sensor; continúa al sensor 2")
+                    elif orden == "P1-":
+                        reportar_salida(d, "pasa sin desvío")
                     else:
                         reportar_salida(d, "servo 2")
                 elif ev == "S2":
@@ -174,6 +183,8 @@ def main():
                     d = pendientes_sensor2.popleft()
                     orden = orden_sensor2(d)
                     arduino.accion(orden)
+                    if pendientes_sensor2:
+                        arduino.accion("P1S")
                     destino = "servo 1" if orden == "D2Y" else "pasa sin desvío"
                     if orden == "P2E":
                         destino = "pasa con alerta"

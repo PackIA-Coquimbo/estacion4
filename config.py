@@ -1,6 +1,6 @@
 """
 Parámetros de operación y clasificación de la Estación 4.
-Los pines y los ajustes provisionales de movimiento están en main.cpp.
+Los pines y ajustes provisionales de movimiento están en main/main.ino.
 """
 
 # ---------------------------------------------------------------------------

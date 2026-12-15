@@ -4,7 +4,7 @@ from __future__ import annotations
 import time
 
 
-_ORDENES = {"D1G", "D1E", "D2Y", "D2E", "P1-", "P2R", "P2E", "ERR"}
+_ORDENES = {"D1G", "D1E", "D2Y", "D2E", "P1-", "P1S", "P2R", "P2E", "ERR"}
 
 
 class Arduino:
@@ -57,7 +57,7 @@ class ArduinoSimulado:
         if orden not in _ORDENES:
             raise ValueError(f"Orden serial no admitida: {orden}")
         self.movimientos.append(orden)
-        if orden == "P1-":
+        if orden == "P1S":
             self._sensor2_pendiente = True
             self._momento_sensor2 = time.time() + self.retardo_s
 

@@ -11,7 +11,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 import normalizar  # noqa: E402
 from clasificador import ColaFIFO, GestorBache, decidir, PaqueteFruta  # noqa: E402
-from estacion4 import orden_sensor1, orden_sensor2  # noqa: E402
+from estacion4 import fruta_en_sensor1, orden_sensor1, orden_sensor2  # noqa: E402
 from fuentes import FuenteArchivos, FuenteE5, ReporteE4  # noqa: E402
 
 
@@ -76,8 +76,11 @@ class TestRegla(unittest.TestCase):
         incompletas = (decidir(paquete("Buena", None)), decidir(paquete("Revision", "Grande")))
 
         self.assertEqual(orden_sensor1(chica), "D1G")
+        for fruta in (mediana, grande):
+            with self.subTest(estado=fruta.paquete.estado, tamano=fruta.paquete.tamano):
+                self.assertEqual(orden_sensor1(fruta), "P1S")
         self.assertEqual(malas[0].categoria_final, "rechazo")
-        for fruta in (mediana, grande) + pasables + malas + incompletas:
+        for fruta in pasables + malas + incompletas:
             with self.subTest(estado=fruta.paquete.estado, tamano=fruta.paquete.tamano):
                 self.assertEqual(orden_sensor1(fruta), "P1-")
         self.assertEqual(orden_sensor2(mediana), "D2Y")
@@ -201,6 +204,22 @@ class TestFuenteE5(unittest.TestCase):
         fuente.refrescar(cola)
         self.assertEqual((cola.cola[0].estado, cola.cola[0].tamano), ("Buena", "Mediana"))
 
+    def test_refresca_tamano_e3_antes_de_decidir_en_sensor1(self):
+        cliente = self.ClienteFalso()
+        fuente = FuenteE5(cliente)
+        cola = ColaFIFO()
+        fuente.leer(cola)
+        cliente.frutas[1].update(
+            calidad_visual="alta", confianza_visual=0.46,
+            tamano="pequeno", diametro_mm=58.0,
+        )
+
+        fruta = fruta_en_sensor1(fuente, cola, time.time())
+
+        self.assertEqual((fruta.paquete.estado, fruta.paquete.tamano, fruta.paquete.diametro_mm),
+                         ("Buena", "Chica", 58.0))
+        self.assertEqual(orden_sensor1(fruta), "D1G")
+
 
 class TestReintentosE5(unittest.TestCase):
     def test_reintenta_el_mismo_payload_v3(self):
@@ -225,7 +244,7 @@ class TestReintentosE5(unittest.TestCase):
 
 
 class TestArduinoSimulado(unittest.TestCase):
-    def test_pasa_al_segundo_sensor_si_no_usa_el_primer_desvio(self):
+    def test_solo_habilita_sensor2_con_orden_p1s(self):
         from arduino import ArduinoSimulado
 
         cola = ColaFIFO()
@@ -233,7 +252,10 @@ class TestArduinoSimulado(unittest.TestCase):
         simulado = ArduinoSimulado(cola, retardo_s=0)
         self.assertEqual(simulado.eventos(), ["S1"])
         simulado.accion("P1-")
+        self.assertEqual(simulado.eventos(), [])
+        simulado.accion("P1S")
         self.assertEqual(simulado.eventos(), ["S2"])
+        self.assertEqual(simulado.eventos(), [])
 
 
 if __name__ == "__main__":
