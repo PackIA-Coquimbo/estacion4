@@ -15,7 +15,7 @@ import itertools
 import os
 import time
 from collections import deque
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 
 import config
@@ -40,6 +40,8 @@ class PaqueteFruta:
     confianza: float | None = None      # 0 a 1                              (E2)
     tamano: str | None = None           # Chica | Mediana | Grande           (E3)
     diametro_mm: float | None = None    #                                    (E3)
+    datos_e2_crudos: dict[str, object] = field(default_factory=dict)
+    datos_e3_crudos: dict[str, object] = field(default_factory=dict)
 
     @property
     def clave(self):

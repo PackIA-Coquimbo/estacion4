@@ -11,7 +11,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 import normalizar  # noqa: E402
 from clasificador import ColaFIFO, GestorBache, decidir, PaqueteFruta  # noqa: E402
-from estacion4 import fruta_en_sensor1, orden_sensor1, orden_sensor2  # noqa: E402
+from estacion4 import (  # noqa: E402
+    fruta_en_sensor1, orden_sensor1, orden_sensor2, resolver_decision_manual,
+)
 from fuentes import FuenteArchivos, FuenteE5, ReporteE4  # noqa: E402
 
 
@@ -87,6 +89,30 @@ class TestRegla(unittest.TestCase):
         self.assertEqual(orden_sensor2(grande), "D2Y")
         for fruta in pasables + malas + incompletas:
             self.assertEqual(orden_sensor2(fruta), "P2R")
+
+    def test_eleccion_manual_mueve_el_servo_sin_cambiar_categoria_e5(self):
+        cola = ColaFIFO()
+        primera = PaqueteFruta(1, 0.0, "L", None, "F1", True, "Buena", 0.9, "Chica")
+        segunda = PaqueteFruta(2, 0.0, "L", None, "F2", True, "Buena", 0.9, "Grande")
+        cola.cola.extend((primera, segunda))
+
+        decision, orden, destino = resolver_decision_manual(cola, "1")
+
+        self.assertEqual((orden, destino), ("D2Y", "servo 1 (selección manual)"))
+        self.assertEqual(decision.categoria_final, "mercado_nacional")
+        self.assertIs(cola.cola[0], segunda)
+
+    def test_eleccion_manual_permite_buena_sin_tamano_y_opcion_pasada(self):
+        cola = ColaFIFO()
+        cola.cola.append(PaqueteFruta(1, 0.0, "L", None, "F1", True, "Buena", 0.9))
+
+        decision, orden, destino = resolver_decision_manual(cola, "0")
+
+        self.assertIsNone(orden)
+        self.assertEqual(destino, "pasa sin desvío (selección manual)")
+        self.assertEqual(decision.categoria_final, "revision_manual")
+        self.assertEqual(decision.motivo, "incompleto")
+        self.assertFalse(cola.cola)
 
 
 class TestCola(unittest.TestCase):
@@ -182,7 +208,7 @@ class TestFuenteE5(unittest.TestCase):
                 "diametro_mm": None, "tamano": None, "categoria_final": None,
             }]
 
-        def get(self, ruta):
+        def get(self, ruta, timeout=None):
             if ruta == "/api/v1/estaciones/estado":
                 return {"id_lote": "LOTE-X"}
             self.ultima_ruta = ruta
@@ -203,6 +229,12 @@ class TestFuenteE5(unittest.TestCase):
         )
         fuente.refrescar(cola)
         self.assertEqual((cola.cola[0].estado, cola.cola[0].tamano), ("Buena", "Mediana"))
+        self.assertEqual(cola.cola[0].datos_e2_crudos, {
+            "calidad_visual": "alta", "confianza_visual": 0.9,
+        })
+        self.assertEqual(cola.cola[0].datos_e3_crudos, {
+            "tamano": "mediano", "diametro_mm": 64,
+        })
 
     def test_refresca_tamano_e3_antes_de_decidir_en_sensor1(self):
         cliente = self.ClienteFalso()
@@ -219,6 +251,50 @@ class TestFuenteE5(unittest.TestCase):
         self.assertEqual((fruta.paquete.estado, fruta.paquete.tamano, fruta.paquete.diametro_mm),
                          ("Buena", "Chica", 58.0))
         self.assertEqual(orden_sensor1(fruta), "D1G")
+
+    def test_espera_un_reintento_por_tamano_tardio_de_e3(self):
+        class ClienteConTamanoTardio(self.ClienteFalso):
+            def __init__(self):
+                super().__init__()
+                self.consultas_frutas = 0
+                self.timeouts = []
+
+            def get(self, ruta, timeout=None):
+                if "/frutas?" in ruta:
+                    self.consultas_frutas += 1
+                    self.timeouts.append(timeout)
+                    if self.consultas_frutas >= 3:
+                        self.frutas[1].update(
+                            calidad_visual="alta", confianza_visual=0.49,
+                            tamano="grande", diametro_mm=69.8,
+                        )
+                return super().get(ruta, timeout)
+
+        cliente = ClienteConTamanoTardio()
+        fuente = FuenteE5(cliente)
+        cola = ColaFIFO()
+        fuente.leer(cola)
+
+        fruta = fruta_en_sensor1(fuente, cola, time.time())
+
+        self.assertEqual((fruta.paquete.estado, fruta.paquete.tamano), ("Buena", "Grande"))
+        self.assertEqual(orden_sensor1(fruta), "P1S")
+        self.assertTrue(all(timeout <= 0.5 for timeout in cliente.timeouts if timeout is not None))
+
+    def test_no_inventa_tamano_si_e3_no_lo_entrega_en_el_margen(self):
+        cliente = self.ClienteFalso()
+        cliente.frutas[1].update(calidad_visual="alta", confianza_visual=0.49)
+        fuente = FuenteE5(cliente)
+        cola = ColaFIFO()
+        fuente.leer(cola)
+
+        inicio = time.monotonic()
+        fruta = fruta_en_sensor1(fuente, cola, time.time())
+        transcurrido = time.monotonic() - inicio
+
+        self.assertLess(transcurrido, 0.75)
+        self.assertEqual((fruta.categoria_final, fruta.motivo, fruta.paquete.tamano),
+                         ("revision_manual", "incompleto", None))
 
 
 class TestReintentosE5(unittest.TestCase):

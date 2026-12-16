@@ -10,19 +10,22 @@ Ejemplos:
   python estacion4.py --fuente archivos --e1 ../estacion1/salidas_estacion2 \
       --e2 /dev/shm/estacion2_result.json --e3 /dev/shm/estacion3_result.json --puerto /dev/ttyACM0
 
-  # Probar sin Arduino (las frutas "llegan" al servo 3 s después)
+  # Probar el modo manual sin Arduino; las órdenes se simulan
   python estacion4.py --fuente e5 --e5 http://localhost:8000 --simular-arduino
 """
 from __future__ import annotations
 
 import argparse
+import json
 import os
+import queue
 import time
 from collections import deque
 from datetime import datetime
+from threading import Thread
 
 import config
-from clasificador import ColaFIFO, Decision, GestorBache
+from clasificador import ColaFIFO, Decision, GestorBache, PaqueteFruta, decidir
 from fuentes import ClienteE5, FuenteArchivos, FuenteE5, ReporteE4
 
 
@@ -48,8 +51,64 @@ def orden_sensor2(d: Decision) -> str:
     return "P2R"
 
 
+def resolver_decision_manual(
+    cola: ColaFIFO, opcion: str
+) -> tuple[Decision, str | None, str]:
+    """Retira la fruta de cabeza y traduce la elección de consola a una orden de servo."""
+    if opcion not in ("1", "2", "0"):
+        raise ValueError("La opción manual debe ser 1, 2 o 0")
+    if not cola.cola or cola.cola[0].estado != "Buena":
+        raise ValueError("La selección manual solo aplica a una fruta Buena en cabeza")
+
+    paquete = cola.cola.popleft()
+    decision = decidir(paquete)
+    if opcion == "1":
+        return decision, "D2Y", "servo 1 (selección manual)"
+    if opcion == "2":
+        return decision, "D1G", "servo 2 (selección manual)"
+    return decision, None, "pasa sin desvío (selección manual)"
+
+
+def datos_crudos(paquete: PaqueteFruta) -> str:
+    valores = {
+        "id_lote": paquete.id_lote,
+        "id_fruta": paquete.id_fruta,
+        "E2": paquete.datos_e2_crudos,
+        "E3": paquete.datos_e3_crudos,
+    }
+    return json.dumps(valores, ensure_ascii=False, sort_keys=True)
+
+
+def e2_recibido(paquete: PaqueteFruta) -> bool:
+    return paquete.estado is not None or any(
+        valor is not None for valor in paquete.datos_e2_crudos.values()
+    )
+
+
 def fruta_en_sensor1(fuente, cola: ColaFIFO, momento: float):
-    fuente.refrescar(cola)
+    if not isinstance(fuente, FuenteE5) or not cola.cola:
+        return cola.disparo_sensor(momento)
+
+    paquete = cola.cola[0]
+    if paquete.estado is not None and not (
+        paquete.estado == "Buena" and paquete.tamano is None
+    ):
+        return cola.disparo_sensor(momento)
+
+    limite = time.monotonic() + config.ESPERA_TAMANO_E3_S
+    while paquete.estado is None or (
+        paquete.estado == "Buena" and paquete.tamano is None
+    ):
+        restante = limite - time.monotonic()
+        if restante <= 0:
+            break
+        fuente.refrescar(cola, timeout=restante)
+        restante = limite - time.monotonic()
+        if restante > 0 and (
+            paquete.estado is None or
+            (paquete.estado == "Buena" and paquete.tamano is None)
+        ):
+            time.sleep(min(0.1, restante))
     return cola.disparo_sensor(momento)
 
 
@@ -86,6 +145,8 @@ class PrediccionLote:
 def main():
     ap = argparse.ArgumentParser(description="Estación 4: decisión y servo")
     ap.add_argument("--fuente", choices=["e5", "archivos"], default="e5")
+    ap.add_argument("--modo", choices=["manual", "sensores"], default="manual",
+                    help="manual (predeterminado) o sensores físicos")
     ap.add_argument("--e5", default=config.URL_E5, help="URL de la API de E5")
     ap.add_argument("--sin-envio", action="store_true", help="no enviar las decisiones a E5")
     ap.add_argument("--e1", nargs="*", default=[], help="carpeta(s) donde E1 deja sus manifiestos JSON")
@@ -106,6 +167,7 @@ def main():
     else:
         fuente = FuenteArchivos(a.e1, a.e2, a.e3)
         log(f"Leyendo archivos: E1={a.e1} E2={a.e2} E3={a.e3}")
+    log(f"Modo de decisión: {a.modo}")
     reporte = ReporteE4(None if a.sin_envio else cliente)
 
     if a.simular_arduino:
@@ -119,6 +181,17 @@ def main():
     ia = PrediccionLote()
     pendientes_sensor2 = deque()
     error_mostrado = None
+    respuestas_manuales = queue.Queue()
+    fruta_en_prompt = None
+    ultimo_dato_prompt = None
+
+    def pedir_opcion_manual():
+        Thread(
+            target=lambda: respuestas_manuales.put(
+                input("Activar servo 1, servo 2 o pasar? [1/2/0]: ").strip()
+            ),
+            daemon=True,
+        ).start()
 
     def mostrar_error_e5():
         nonlocal error_mostrado
@@ -154,7 +227,47 @@ def main():
                 if a.fuente == "e5":
                     mostrar_error_e5()
 
+            if a.modo == "manual":
+                if fruta_en_prompt is not None:
+                    nuevos_datos = datos_crudos(fruta_en_prompt)
+                    if nuevos_datos != ultimo_dato_prompt:
+                        log(f"Datos crudos recibidos: {nuevos_datos}")
+                        ultimo_dato_prompt = nuevos_datos
+                    try:
+                        opcion = respuestas_manuales.get_nowait()
+                    except queue.Empty:
+                        pass
+                    else:
+                        if opcion not in ("1", "2", "0"):
+                            log("Opción no válida; use 1, 2 o 0.")
+                            pedir_opcion_manual()
+                        else:
+                            d, orden, destino = resolver_decision_manual(cola, opcion)
+                            if orden:
+                                arduino.accion(orden)
+                            contabilizar_decision(d, time.time())
+                            reportar_salida(d, destino)
+                            fruta_en_prompt = None
+                            ultimo_dato_prompt = None
+
+                while fruta_en_prompt is None and cola.cola:
+                    paquete = cola.cola[0]
+                    if not e2_recibido(paquete):
+                        break
+                    log(f"Datos crudos recibidos: {datos_crudos(paquete)}")
+                    if paquete.estado == "Buena":
+                        fruta_en_prompt = paquete
+                        ultimo_dato_prompt = datos_crudos(paquete)
+                        pedir_opcion_manual()
+                    else:
+                        cola.cola.popleft()
+                        d = decidir(paquete)
+                        contabilizar_decision(d, time.time())
+                        reportar_salida(d, "pasa sin desvío")
+
             for ev in arduino.eventos():
+                if a.modo == "manual" and ev in ("S1", "S2"):
+                    continue
                 if ev == "S1":
                     t = time.time()
                     perdidos = len(cola.perdidos)
@@ -165,6 +278,9 @@ def main():
                         arduino.accion("ERR")
                         log("sensor 1 sin fruta en la cola; revisar sincronización de E1-E4")
                         continue
+                    if d.paquete.estado == "Buena" and d.paquete.tamano is None:
+                        log(f"{d.paquete.id_fruta}: E3 no entregó tamaño en "
+                            f"{config.ESPERA_TAMANO_E3_S:.1f} s; requiere revisión manual")
                     contabilizar_decision(d, t)
                     orden = orden_sensor1(d)
                     arduino.accion(orden)

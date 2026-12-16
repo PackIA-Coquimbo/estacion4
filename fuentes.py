@@ -33,14 +33,14 @@ class ClienteE5:
         self.timeout = timeout
         self.ultimo_error: str | None = None
 
-    def _pedir(self, metodo, ruta, cuerpo=None):
+    def _pedir(self, metodo, ruta, cuerpo=None, timeout=None):
         datos = None if cuerpo is None else json.dumps(cuerpo).encode("utf-8")
         req = urllib.request.Request(self.url + ruta, data=datos, method=metodo)
         req.add_header("Accept", "application/json")
         if datos is not None:
             req.add_header("Content-Type", "application/json")
         try:
-            with urllib.request.urlopen(req, timeout=self.timeout) as r:
+            with urllib.request.urlopen(req, timeout=self.timeout if timeout is None else timeout) as r:
                 texto = r.read().decode("utf-8")
                 self.ultimo_error = None
                 return r.status, (json.loads(texto) if texto else None)
@@ -51,8 +51,8 @@ class ClienteE5:
             self.ultimo_error = f"sin conexión con E5 ({e})"
             return None, None
 
-    def get(self, ruta):
-        status, datos = self._pedir("GET", ruta)
+    def get(self, ruta, timeout=None):
+        status, datos = self._pedir("GET", ruta, timeout=timeout)
         return datos if status == 200 else None
 
     def post(self, ruta, cuerpo) -> int | None:
@@ -86,17 +86,20 @@ class FuenteE5:
                 eventos.append(f"E5: {nuevos} fruta(s) nueva(s) en {id_lote}")
         return eventos
 
-    def refrescar(self, cola: ColaFIFO):
+    def refrescar(self, cola: ColaFIFO, timeout=None):
         """Actualiza los datos de las frutas en tránsito justo antes de decidir."""
+        limite = time.monotonic() + timeout if timeout is not None else None
         for id_lote in sorted({p.id_lote for p in cola if p.id_lote}):
-            frutas = self._frutas_lote(id_lote)
+            restante = max(0.001, limite - time.monotonic()) if limite is not None else None
+            if limite is not None and restante <= 0.001:
+                break
+            frutas = self._frutas_lote(id_lote, timeout=restante)
             if frutas is not None:
                 self._actualizar_frutas(cola, id_lote, frutas, agregar_nuevas=False)
 
-    def _frutas_lote(self, id_lote: str) -> list[dict] | None:
-        respuesta = self.cliente.get(
-            f"/api/v1/lotes/{quote(id_lote, safe='')}/frutas?limit=100"
-        )
+    def _frutas_lote(self, id_lote: str, timeout=None) -> list[dict] | None:
+        ruta = f"/api/v1/lotes/{quote(id_lote, safe='')}/frutas?limit=100"
+        respuesta = self.cliente.get(ruta, timeout=timeout) if timeout is not None else self.cliente.get(ruta)
         if not isinstance(respuesta, dict) or not isinstance(respuesta.get("frutas"), list):
             return None
         return respuesta["frutas"]
@@ -126,6 +129,16 @@ class FuenteE5:
                     nuevos += 1
                 self.frutas_vistas.add(clave)
             if paquete is not None:
+                paquete.datos_e2_crudos.update({
+                    clave: fruta[clave]
+                    for clave in ("calidad_visual", "confianza_visual")
+                    if clave in fruta
+                })
+                paquete.datos_e3_crudos.update({
+                    clave: fruta[clave]
+                    for clave in ("tamano", "diametro_mm")
+                    if clave in fruta
+                })
                 estado = normalizar.estado(fruta.get("calidad_visual"))
                 confianza = normalizar.confianza(fruta.get("confianza_visual"))
                 tamano = normalizar.tamano(fruta.get("tamano"), fruta.get("diametro_mm"))
@@ -165,7 +178,7 @@ class FuenteArchivos:
             datos = _leer_json(arch) if arch else None
             setattr(self, attr, datos.get("timestamp") if datos else None)
 
-    def refrescar(self, cola: ColaFIFO):
+    def refrescar(self, cola: ColaFIFO, timeout=None):
         pass                      # los archivos ya se leen en cada vuelta
 
     def leer(self, cola: ColaFIFO) -> list[str]:
@@ -196,14 +209,24 @@ class FuenteArchivos:
             if conf is None and clase in (r2.get("probabilities") or {}):
                 conf = r2["probabilities"][clase]
             p = cola.rellenar_siguiente("estado", normalizar.estado(clase) or "Revision",
-                                        confianza=normalizar.confianza(conf))
+                                        confianza=normalizar.confianza(conf),
+                                        datos_e2_crudos={
+                                            k: r2[k] for k in (
+                                                "predicted_class", "calidad_visual",
+                                                "confidence_percent", "confianza_visual",
+                                            ) if k in r2
+                                        })
             eventos.append(f"E2: {clase} -> fruta #{p.n if p else '¿sin paquete?'}")
 
         r3 = _leer_json(self.archivo_e3) if self.archivo_e3 else None
         if r3 and r3.get("timestamp") != self.ts_e3:
             self.ts_e3 = r3.get("timestamp")
             tam = normalizar.tamano(r3.get("tamano"), r3.get("diametro_mm"))
-            p = cola.rellenar_siguiente("tamano", tam or "Mediana", diametro_mm=r3.get("diametro_mm"))
+            p = cola.rellenar_siguiente(
+                "tamano", tam or "Mediana", diametro_mm=r3.get("diametro_mm"),
+                datos_e3_crudos={
+                    k: r3[k] for k in ("tamano", "diametro_mm") if k in r3
+                })
             eventos.append(f"E3: {tam} -> fruta #{p.n if p else '¿sin paquete?'}")
         return eventos
 

@@ -1,36 +1,41 @@
 # Estación 4 — Decisión, servo e IA de lotes
 
 Recibe las lecturas v3 de E1, E2 y E3 desde E5. La laptop ejecuta Python, aplica la
-regla de clasificación y envía a E5 una decisión por mandarina. El Arduino Uno R3
-detecta el paso en dos sensores, acciona dos servos y controla los LEDs.
+regla de clasificación y envía a E5 una decisión por mandarina. En el modo predeterminado,
+la consola permite elegir manualmente el servo; el Arduino Uno R3 continúa accionando los
+servos por USB serial, pero E4 ignora las entradas de los sensores.
 
 ```
-E1/E2/E3 ──LAN──> E5 <──LAN──> Laptop E4 ──USB serial──> Arduino
-                                  Python                  ├─ Sensor 1 -> servo 2 (chica)
-                                  regla + IA              └─ Sensor 2 -> servo 1 (mediana/grande)
+E1/E2/E3 ──LAN──> E5 <──LAN──> Laptop E4 ──USB serial──> Arduino ──> servos
+                                  Python
+                                  consola + IA
 ```
 
 ## Flujo físico
 
-Las mandarinas pasan **de una en una y sin adelantarse**. E4 consulta la clasificación de
-E2 y el tamaño de E3, y mantiene el resultado asociado a cada fruta. Antes de decidir en
-el sensor 1, vuelve a consultar E5 para incorporar cualquier dato de E3 que haya llegado
-desde la última lectura:
+E4 consulta E5 y conserva los datos de cada fruta en una cola FIFO. En el modo manual
+(predeterminado), cuando E2 clasifica la primera fruta de la cola, la consola muestra los
+valores crudos recibidos de E2 y E3. Para una fruta Buena pregunta `Activar servo 1, servo 2
+o pasar? [1/2/0]`; no avanza a la siguiente fruta hasta resolver esa elección. Si E3 aún no
+entregó tamaño, E4 muestra ese dato como nulo y permite igualmente la selección manual.
+Mientras se espera la respuesta, E4 sigue consultando E5 y muestra cualquier actualización
+cruda que llegue. La elección física no altera la categoría que E4 calcula con los datos
+disponibles y envía a E5; una Buena sin tamaño sigue registrándose como `revision_manual`.
 
-- Una naranja **buena chica** se detecta en el sensor 1 y se desvía con el servo 2.
-- Una naranja **buena mediana o grande** pasa el sensor 1; al detectarse en el sensor 2,
-  se desvía con el servo 1.
-- Una naranja **pasable/marginal o mala** continúa físicamente sin que se accione un
-  servo, sin importar su tamaño. E4 las reporta a E5 al pasar S1 y no habilita S2.
-- Una revisión explícita o datos necesarios incompletos también continúan físicamente
-  sin servo; E4 las reporta como `revision_manual` al pasar S1 y no habilita S2.
-- El Arduino solo lee el sensor 2 después de recibir `P1S`, que E4 envía para una buena
-  mediana o grande. `P1-` permite continuar sin armar S2.
+- Las frutas **Pasables/marginales, malas, revisión o con E2 no reconocido** pasan sin servo
+  automáticamente, sin importar el tamaño.
+- Para una Buena, `1` activa el servo 1, `2` activa el servo 2 y `0` la deja pasar.
+  Esta selección es manual y puede diferir de la ruta que indicaría el tamaño.
+- En el modo alternativo `--modo sensores`, se conserva el flujo físico anterior:
+  buena chica → sensor 1/servo 2; buena mediana o grande → sensor 1, luego sensor 2/servo 1.
+- Los datos de origen y las decisiones E4 siguen asociados por `id_lote` y `id_fruta`;
+  la selección manual no cambia el payload que se comunica a E5.
 - D1 acciona físicamente el servo 2; D2 acciona el servo 1. Cada movimiento espera 500 ms
   después de recibir la orden. La parada remota con E6 todavía no está integrada.
-- E4 asocia S1 y S2 por orden FIFO solo para las buenas medianas/grandes. Si el primer
-  desvío falla físicamente, el segundo sensor no se habilita para esa fruta.
-- El lote de E4 cambia cuando llega al primer sensor la primera fruta del lote nuevo.
+- En el modo `--modo sensores`, E4 asocia S1 y S2 por orden FIFO solo para las buenas
+  medianas/grandes. Si el primer desvío falla físicamente, el segundo sensor no se habilita.
+- El lote de E4 cambia cuando se procesa la primera fruta del lote nuevo, por sensor o
+  mediante una elección en consola.
 - **Tiempo muerto:** el tiempo entre la última fruta de una caja y la primera de la
   siguiente. La IA lo usa para detectar cambios de proveedor.
 
@@ -66,10 +71,13 @@ en vez de activar el entorno.
 python simulador.py        # genera datos/historial_simulado.csv (~3.000 lotes)
 python entrenar.py         # genera modelos/modelo_lotes.joblib (~40 s)
 
-# Laptop conectada a la LAN del router/switch y al Arduino por USB
+# Modo manual (predeterminado): E5 por LAN y Arduino/servos por USB
 python estacion4.py --fuente e5 --e5 http://192.168.0.10:8000 --puerto COM3
 
-# Sin Arduino (prueba): la fruta "llega" al servo 3 s después
+# Volver al modo de sensores físicos
+python estacion4.py --fuente e5 --e5 http://192.168.0.10:8000 --puerto COM3 --modo sensores
+
+# Sin Arduino (prueba; las órdenes se registran en el simulador)
 python estacion4.py --fuente e5 --e5 http://192.168.0.10:8000 --simular-arduino
 ```
 
@@ -84,12 +92,12 @@ python estacion4.py --fuente e5 --e5 http://192.168.0.10:8000 --simular-arduino
 - E1 asigna `id_fruta`; E1, E2 y E3 envían sus lecturas a E5. E4 consulta el lote activo
   y las frutas por `GET /api/v1/estaciones/estado` y
   `GET /api/v1/lotes/{id_lote}/frutas?limit=100`, y actualiza cada fruta por su ID.
-- E4 lee las frutas desde `GET /api/v1/lotes/{id_lote}/frutas?limit=100`; la laptop
-  decide, envía las órdenes seriales y registra el resultado en
+- E4 lee las frutas desde `GET /api/v1/lotes/{id_lote}/frutas?limit=100`; en modo manual
+  la consola elige el servo y la laptop envía la orden serial; en ambos modos registra el resultado en
   `POST /api/v1/ingest/e4`. Los reintentos conservan el mismo payload.
 - La IA Python no se carga en el Arduino Uno R3: se ejecuta en la laptop. El Arduino
-  recibe órdenes de desvío/paso y transmite `S1`; solo transmite `S2` después de que E4
-  lo habilite para una buena mediana o grande.
+  recibe órdenes de desvío desde la laptop. El modo manual ignora los mensajes de sensor
+  `S1`/`S2`; el modo `--modo sensores` usa el flujo secuencial anterior.
 
 Inicia E4 antes de alimentar la cinta. Al arrancar, E4 incorpora frutas del lote actual
 que todavía no tengan decisión E4 registrada; asegúrate de que la cinta esté vacía si se
