@@ -12,7 +12,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import normalizar  # noqa: E402
 from clasificador import ColaFIFO, GestorBache, decidir, PaqueteFruta  # noqa: E402
 from estacion4 import (  # noqa: E402
-    fruta_en_sensor1, orden_sensor1, orden_sensor2, resolver_decision_manual,
+    fruta_en_sensor1, orden_sensor1, orden_sensor2, puede_reportar_manual,
+    registrar_accion_manual,
 )
 from fuentes import FuenteArchivos, FuenteE5, ReporteE4  # noqa: E402
 
@@ -90,29 +91,44 @@ class TestRegla(unittest.TestCase):
         for fruta in pasables + malas + incompletas:
             self.assertEqual(orden_sensor2(fruta), "P2R")
 
-    def test_eleccion_manual_mueve_el_servo_sin_cambiar_categoria_e5(self):
+    def test_eleccion_manual_en_e1_no_descarta_datos_ni_fruta(self):
         cola = ColaFIFO()
-        primera = PaqueteFruta(1, 0.0, "L", None, "F1", True, "Buena", 0.9, "Chica")
-        segunda = PaqueteFruta(2, 0.0, "L", None, "F2", True, "Buena", 0.9, "Grande")
+        primera = PaqueteFruta(1, 0.0, "L", None, "F1")
+        segunda = PaqueteFruta(2, 0.0, "L", None, "F2")
         cola.cola.extend((primera, segunda))
 
-        decision, orden, destino = resolver_decision_manual(cola, "1")
+        orden, destino = registrar_accion_manual(primera, "1")
 
         self.assertEqual((orden, destino), ("D2Y", "servo 1 (selección manual)"))
-        self.assertEqual(decision.categoria_final, "mercado_nacional")
-        self.assertIs(cola.cola[0], segunda)
+        self.assertEqual(primera.accion_manual, 1)
+        self.assertIs(cola.cola[0], primera)
+        self.assertFalse(puede_reportar_manual(primera, primera.t_creacion_monotonic + 1))
 
-    def test_eleccion_manual_permite_buena_sin_tamano_y_opcion_pasada(self):
-        cola = ColaFIFO()
-        cola.cola.append(PaqueteFruta(1, 0.0, "L", None, "F1", True, "Buena", 0.9))
+    def test_opcion_tres_deja_pasable_pasar_y_reporta_clasificacion_de_e2(self):
+        fruta = PaqueteFruta(1, 0.0, "L", None, "F1", True, "Pasable", 0.9)
 
-        decision, orden, destino = resolver_decision_manual(cola, "0")
+        orden, destino = registrar_accion_manual(fruta, "3")
 
         self.assertIsNone(orden)
         self.assertEqual(destino, "pasa sin desvío (selección manual)")
-        self.assertEqual(decision.categoria_final, "revision_manual")
-        self.assertEqual(decision.motivo, "incompleto")
-        self.assertFalse(cola.cola)
+        self.assertEqual(decidir(fruta).categoria_final, "proceso")
+        self.assertTrue(puede_reportar_manual(fruta))
+
+    def test_buena_sin_tamano_espera_hasta_diez_segundos_desde_e2(self):
+        fruta = PaqueteFruta(1, 0.0, "L", None, "F1", True, "Buena", 0.9)
+        fruta.accion_manual = 2
+        fruta.t_e2_buena_monotonic = 100.0
+
+        self.assertFalse(puede_reportar_manual(fruta, 109.9))
+        self.assertTrue(puede_reportar_manual(fruta, 110.0))
+
+    def test_buena_se_reporta_antes_si_llega_tamano_tardio(self):
+        fruta = PaqueteFruta(1, 0.0, "L", None, "F1", True, "Buena", 0.9)
+        fruta.accion_manual = 1
+        fruta.datos_e3_crudos["tamano"] = "grande"
+        fruta.t_e2_buena_monotonic = 100.0
+
+        self.assertTrue(puede_reportar_manual(fruta, 101.0))
 
 
 class TestCola(unittest.TestCase):

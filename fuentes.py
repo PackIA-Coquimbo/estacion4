@@ -143,6 +143,8 @@ class FuenteE5:
                 confianza = normalizar.confianza(fruta.get("confianza_visual"))
                 tamano = normalizar.tamano(fruta.get("tamano"), fruta.get("diametro_mm"))
                 if estado is not None:
+                    if estado == "Buena" and paquete.t_e2_buena_monotonic is None:
+                        paquete.t_e2_buena_monotonic = time.monotonic()
                     paquete.estado = estado
                 if confianza is not None:
                     paquete.confianza = confianza
@@ -208,14 +210,18 @@ class FuenteArchivos:
             conf = r2.get("confidence_percent", r2.get("confianza_visual"))
             if conf is None and clase in (r2.get("probabilities") or {}):
                 conf = r2["probabilities"][clase]
-            p = cola.rellenar_siguiente("estado", normalizar.estado(clase) or "Revision",
+            estado = normalizar.estado(clase) or "Revision"
+            p = cola.rellenar_siguiente("estado", estado,
                                         confianza=normalizar.confianza(conf),
                                         datos_e2_crudos={
                                             k: r2[k] for k in (
                                                 "predicted_class", "calidad_visual",
                                                 "confidence_percent", "confianza_visual",
                                             ) if k in r2
-                                        })
+                                        },
+                                        t_e2_buena_monotonic=(
+                                            time.monotonic() if estado == "Buena" else None
+                                        ))
             eventos.append(f"E2: {clase} -> fruta #{p.n if p else '¿sin paquete?'}")
 
         r3 = _leer_json(self.archivo_e3) if self.archivo_e3 else None

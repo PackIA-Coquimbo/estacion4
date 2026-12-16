@@ -5,8 +5,8 @@ Flujo:
   1. Llega una fruta nueva (E1 la registró)  -> cola.nueva_fruta(...)
   2. Llegan datos de E2 y E3                 -> cola.rellenar_por_id(...)   si traen id
                                                 cola.rellenar_siguiente(...) si no traen id
-  3. La fruta corta el sensor 1              -> d = cola.disparo_sensor()
-  4. E4 define el paso por sensores/servo y suma al lote -> gestor.registrar(d)
+  3. E4 registra la ruta manual o espera S1  -> la ruta física y los datos siguen asociados
+  4. Los datos de E2/E3 definen el reporte   -> gestor.registrar(decidir(paquete))
 """
 from __future__ import annotations
 
@@ -42,6 +42,9 @@ class PaqueteFruta:
     diametro_mm: float | None = None    #                                    (E3)
     datos_e2_crudos: dict[str, object] = field(default_factory=dict)
     datos_e3_crudos: dict[str, object] = field(default_factory=dict)
+    accion_manual: int | None = None
+    t_e2_buena_monotonic: float | None = None
+    t_creacion_monotonic: float = field(default_factory=time.monotonic)
 
     @property
     def clave(self):

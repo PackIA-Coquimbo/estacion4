@@ -51,30 +51,33 @@ def orden_sensor2(d: Decision) -> str:
     return "P2R"
 
 
-def resolver_decision_manual(
-    cola: ColaFIFO, opcion: str
-) -> tuple[Decision, str | None, str]:
-    """Retira la fruta de cabeza y traduce la elección de consola a una orden de servo."""
-    if opcion not in ("1", "2", "0"):
-        raise ValueError("La opción manual debe ser 1, 2 o 0")
-    if not cola.cola or cola.cola[0].estado != "Buena":
-        raise ValueError("La selección manual solo aplica a una fruta Buena en cabeza")
+def registrar_accion_manual(paquete: PaqueteFruta, opcion: str) -> tuple[str | None, str]:
+    """Guarda la ruta física elegida sin retirar ni clasificar la fruta."""
+    if opcion not in ("1", "2", "3"):
+        raise ValueError("La opción manual debe ser 1, 2 o 3")
+    if paquete.accion_manual is not None:
+        raise ValueError("La ruta física de esta fruta ya fue seleccionada")
 
-    paquete = cola.cola.popleft()
-    decision = decidir(paquete)
+    paquete.accion_manual = int(opcion)
     if opcion == "1":
-        return decision, "D2Y", "servo 1 (selección manual)"
+        return "D2Y", "servo 1 (selección manual)"
     if opcion == "2":
-        return decision, "D1G", "servo 2 (selección manual)"
-    return decision, None, "pasa sin desvío (selección manual)"
+        return "D1G", "servo 2 (selección manual)"
+    return None, "pasa sin desvío (selección manual)"
 
 
 def datos_crudos(paquete: PaqueteFruta) -> str:
     valores = {
         "id_lote": paquete.id_lote,
         "id_fruta": paquete.id_fruta,
-        "E2": paquete.datos_e2_crudos,
-        "E3": paquete.datos_e3_crudos,
+        "E2": {
+            clave: paquete.datos_e2_crudos.get(clave)
+            for clave in ("calidad_visual", "confianza_visual")
+        },
+        "E3": {
+            clave: paquete.datos_e3_crudos.get(clave)
+            for clave in ("tamano", "diametro_mm")
+        },
     }
     return json.dumps(valores, ensure_ascii=False, sort_keys=True)
 
@@ -83,6 +86,36 @@ def e2_recibido(paquete: PaqueteFruta) -> bool:
     return paquete.estado is not None or any(
         valor is not None for valor in paquete.datos_e2_crudos.values()
     )
+
+
+def e3_recibido(paquete: PaqueteFruta) -> bool:
+    return paquete.tamano is not None or paquete.diametro_mm is not None or any(
+        valor is not None for valor in paquete.datos_e3_crudos.values()
+    )
+
+
+def puede_reportar_manual(paquete: PaqueteFruta, ahora: float | None = None) -> bool:
+    if paquete.accion_manual is None:
+        return False
+    ahora = time.monotonic() if ahora is None else ahora
+    if not e2_recibido(paquete):
+        return ahora - paquete.t_creacion_monotonic >= config.ESPERA_DATOS_MANUAL_S
+    if paquete.estado == "Buena" and paquete.tamano is None:
+        if e3_recibido(paquete):
+            return True
+        inicio_espera = paquete.t_e2_buena_monotonic or paquete.t_creacion_monotonic
+        return ahora - inicio_espera >= config.ESPERA_DATOS_MANUAL_S
+    return True
+
+
+def destino_manual(paquete: PaqueteFruta) -> str:
+    if paquete.accion_manual is None:
+        raise ValueError("La fruta todavía no tiene una ruta manual")
+    return {
+        1: "servo 1 (selección manual)",
+        2: "servo 2 (selección manual)",
+        3: "pasa sin desvío (selección manual)",
+    }[paquete.accion_manual]
 
 
 def fruta_en_sensor1(fuente, cola: ColaFIFO, momento: float):
@@ -185,10 +218,12 @@ def main():
     fruta_en_prompt = None
     ultimo_dato_prompt = None
 
-    def pedir_opcion_manual():
+    def pedir_opcion_manual(paquete: PaqueteFruta):
         Thread(
             target=lambda: respuestas_manuales.put(
-                input("Activar servo 1, servo 2 o pasar? [1/2/0]: ").strip()
+                input(
+                    f"{paquete.id_fruta}: activar servo 1, servo 2 o pasar? [1/2/3]: "
+                ).strip()
             ),
             daemon=True,
         ).start()
@@ -238,32 +273,38 @@ def main():
                     except queue.Empty:
                         pass
                     else:
-                        if opcion not in ("1", "2", "0"):
-                            log("Opción no válida; use 1, 2 o 0.")
-                            pedir_opcion_manual()
+                        if opcion not in ("1", "2", "3"):
+                            log("Opción no válida; use 1, 2 o 3.")
+                            pedir_opcion_manual(fruta_en_prompt)
                         else:
-                            d, orden, destino = resolver_decision_manual(cola, opcion)
+                            paquete = fruta_en_prompt
+                            orden, destino = registrar_accion_manual(paquete, opcion)
                             if orden:
                                 arduino.accion(orden)
-                            contabilizar_decision(d, time.time())
-                            reportar_salida(d, destino)
+                            log(f"{paquete.id_fruta}: acción física {destino}")
                             fruta_en_prompt = None
                             ultimo_dato_prompt = None
 
-                while fruta_en_prompt is None and cola.cola:
+                if fruta_en_prompt is None:
+                    fruta_en_prompt = next(
+                        (p for p in cola if p.accion_manual is None), None
+                    )
+                    if fruta_en_prompt is not None:
+                        ultimo_dato_prompt = datos_crudos(fruta_en_prompt)
+                        log(
+                            f"{fruta_en_prompt.id_fruta}: fruta detectada en E1; "
+                            f"datos crudos {ultimo_dato_prompt}"
+                        )
+                        pedir_opcion_manual(fruta_en_prompt)
+
+                while cola.cola:
                     paquete = cola.cola[0]
-                    if not e2_recibido(paquete):
+                    if not puede_reportar_manual(paquete):
                         break
-                    log(f"Datos crudos recibidos: {datos_crudos(paquete)}")
-                    if paquete.estado == "Buena":
-                        fruta_en_prompt = paquete
-                        ultimo_dato_prompt = datos_crudos(paquete)
-                        pedir_opcion_manual()
-                    else:
-                        cola.cola.popleft()
-                        d = decidir(paquete)
-                        contabilizar_decision(d, time.time())
-                        reportar_salida(d, "pasa sin desvío")
+                    d = decidir(paquete)
+                    contabilizar_decision(d, time.time())
+                    reportar_salida(d, destino_manual(paquete))
+                    cola.cola.popleft()
 
             for ev in arduino.eventos():
                 if a.modo == "manual" and ev in ("S1", "S2"):
@@ -308,9 +349,10 @@ def main():
                 else:
                     log(f"Arduino: {ev}")
 
-            fila = gestor.revisar_inactividad(t)
-            if fila:
-                log(f"lote cerrado por inactividad: {fila}")
+            if a.modo != "manual" or not cola.cola:
+                fila = gestor.revisar_inactividad(t)
+                if fila:
+                    log(f"lote cerrado por inactividad: {fila}")
             for msg in reporte.revisar(t):
                 log(msg)
             if not a.sin_envio:
@@ -322,6 +364,8 @@ def main():
         fila = gestor.cerrar()
         if fila:
             log(f"lote cerrado al salir: {fila}")
+        if a.modo == "manual" and cola.cola:
+            log(f"quedan {len(cola)} fruta(s) sin reporte E4 al cerrar")
         for msg in reporte.revisar(float("inf")):
             log(msg)
         arduino.cerrar()

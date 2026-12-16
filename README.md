@@ -14,18 +14,23 @@ E1/E2/E3 ──LAN──> E5 <──LAN──> Laptop E4 ──USB serial──>
 ## Flujo físico
 
 E4 consulta E5 y conserva los datos de cada fruta en una cola FIFO. En el modo manual
-(predeterminado), cuando E2 clasifica la primera fruta de la cola, la consola muestra los
-valores crudos recibidos de E2 y E3. Para una fruta Buena pregunta `Activar servo 1, servo 2
-o pasar? [1/2/0]`; no avanza a la siguiente fruta hasta resolver esa elección. Si E3 aún no
-entregó tamaño, E4 muestra ese dato como nulo y permite igualmente la selección manual.
-Mientras se espera la respuesta, E4 sigue consultando E5 y muestra cualquier actualización
-cruda que llegue. La elección física no altera la categoría que E4 calcula con los datos
-disponibles y envía a E5; una Buena sin tamaño sigue registrándose como `revision_manual`.
+(predeterminado), al aparecer una fruta de E1 la consola muestra sus datos crudos de E2/E3
+y pregunta `Activar servo 1, servo 2 o pasar? [1/2/3]`. Puedes responder inmediatamente o
+esperar mientras E4 sigue consultando E5 y muestra los valores de E2/E3 a medida que llegan.
+La acción del servo es independiente de la clasificación: E4 mantiene la fruta y sus datos
+en la cola para calcular y reportar a E5 la clasificación basada en las estaciones, que
+también alimenta las métricas de la IA.
 
-- Las frutas **Pasables/marginales, malas, revisión o con E2 no reconocido** pasan sin servo
-  automáticamente, sin importar el tamaño.
-- Para una Buena, `1` activa el servo 1, `2` activa el servo 2 y `0` la deja pasar.
-  Esta selección es manual y puede diferir de la ruta que indicaría el tamaño.
+- `1` activa servo 1; `2` activa servo 2; `3` deja pasar sin activar ningún servo.
+- La clasificación de E2/E3 no se reemplaza por la selección física. Por ejemplo, si E2
+  informa Pasable y eliges `3`, E4 reporta `proceso`; si eliges un servo, reporta igualmente
+  la categoría determinada por E2/E3.
+- Una Buena necesita tamaño de E3 para su clasificación comercial. E4 espera hasta 10 s
+  desde que E2 informa Buena; si E3 no entrega tamaño, reporta `revision_manual`. Si E2 no
+  llega dentro de 10 s desde E1, la fruta también se reporta como `revision_manual`.
+- Las frutas se preguntan en orden FIFO; después de registrar una opción, se muestra la
+  siguiente fruta, aunque E4 conserve la anterior pendiente de sus datos de clasificación.
+
 - En el modo alternativo `--modo sensores`, se conserva el flujo físico anterior:
   buena chica → sensor 1/servo 2; buena mediana o grande → sensor 1, luego sensor 2/servo 1.
 - Los datos de origen y las decisiones E4 siguen asociados por `id_lote` y `id_fruta`;

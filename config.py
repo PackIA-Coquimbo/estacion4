@@ -10,6 +10,7 @@ URL_E5 = "http://192.168.0.10:8000"     # API de E5 en la Raspberry Pi 5
 CONSULTA_E5_CADA_S = 0.5                # cada cuánto se piden datos nuevos a E5
 TIMEOUT_HTTP_S = 2.0
 ESPERA_TAMANO_E3_S = 0.5                # margen máximo para esperar tamaño antes de decidir en S1
+ESPERA_DATOS_MANUAL_S = 10.0            # espera E2/E3 antes de cerrar una decisión manual incompleta
 
 # ---------------------------------------------------------------------------
 # Arduino (dos desvíos, dos sensores y LEDs)
